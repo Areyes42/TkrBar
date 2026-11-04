@@ -1,0 +1,107 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <link rel="stylesheet" href="popover.css">
+</head>
+<body class="side-top">
+  <div class="arrow" id="arrow"></div>
+  <main class="popover" id="popover">
+    <header>
+      <h1>Stock Ticker</h1>
+      <button type="button" class="gear" id="gear" title="Options">⚙&#xFE0E;</button>
+    </header>
+
+    <div id="main-view">
+    <div class="form">
+      <span class="label">Tickers:</span>
+      <div>
+        <div class="tokens tall" id="tickers"></div>
+        <p class="status" id="status"></p>
+        <p class="hint">Double-click a ticker for its chart, label and alerts.</p>
+      </div>
+
+      <span class="label">Display:</span>
+      <div class="lines">
+        <div class="tokens" data-line="0"></div>
+        <div class="tokens" data-line="1"></div>
+        <div class="tokens" data-line="2"></div>
+      </div>
+
+      <span></span>
+      <div>
+        <div class="section-title">Display Elements</div>
+        <div class="group palette" id="palette"></div>
+      </div>
+
+      <span></span>
+      <label class="inline">One Line Font Size:
+        <input type="number" id="fontSize" min="8" max="16" step="1">
+      </label>
+
+      <span class="label">Colors:</span>
+      <div class="group colors" id="colors"></div>
+    </div>
+
+    <footer>
+      <label class="inline">Bold Font: <input type="checkbox" id="bold"></label>
+      <div class="buttons">
+        <button type="button" id="cancel">Cancel</button>
+        <button type="button" id="ok" class="primary">OK</button>
+      </div>
+    </footer>
+    </div>
+
+    <section class="sheet" id="sheet" hidden>
+      <div class="sheet-header">
+        <button type="button" class="back" id="sheet-back">‹ Back</button>
+        <div class="sheet-title"><strong id="sheet-symbol"></strong> <span id="sheet-name"></span></div>
+      </div>
+      <div class="sheet-quote">
+        <span class="sheet-price" id="sheet-price"></span>
+        <span id="sheet-change"></span>
+        <span class="sheet-state" id="sheet-state"></span>
+      </div>
+      <div class="sheet-extended" id="sheet-extended"></div>
+      <canvas class="chart" id="sheet-chart"></canvas>
+
+      <div class="form">
+        <span class="label">Label:</span>
+        <div>
+          <input class="text" id="sheet-label" spellcheck="false" autocomplete="off">
+          <p class="hint">Shown instead of the symbol in the menu bar. Leave empty to use the symbol.</p>
+        </div>
+
+        <span class="label">Alerts:</span>
+        <div class="alerts">
+          <label class="inline"><input type="checkbox" id="alerts-enabled"> Enable price alerts (all tickers)</label>
+          <label class="alert-row">Price rises above <input type="number" id="alert-above" step="any" min="0"></label>
+          <label class="alert-row">Price falls below <input type="number" id="alert-below" step="any" min="0"></label>
+          <label class="alert-row">Moves at least <input type="number" id="alert-move" step="0.1" min="0"> % in a day</label>
+          <p class="hint">Price alerts notify once, then clear. The daily-move alert notifies at most once per day.</p>
+        </div>
+      </div>
+
+      <footer>
+        <button type="button" class="link" id="sheet-yahoo">Open in Yahoo Finance ↗</button>
+        <div class="buttons">
+          <button type="button" id="sheet-done" class="primary">Done</button>
+        </div>
+      </footer>
+    </section>
+
+    <div class="picker" id="picker" hidden>
+      <div class="presets" id="presets"></div>
+      <div class="hex-row">
+        <input id="hex" maxlength="7" spellcheck="false" placeholder="#RRGGBB">
+        <button type="button" class="system-color" id="system-color" title="More colors (system color picker)"></button>
+      </div>
+    </div>
+    <input type="color" id="system-color-input" class="offscreen" tabindex="-1" aria-hidden="true">
+
+    <ul class="suggestions" id="suggestions" hidden></ul>
+  </main>
+  <script src="popover.js"></script>
+</body>
+</html>

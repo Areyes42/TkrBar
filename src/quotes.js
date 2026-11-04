@@ -1,0 +1,140 @@
+// Unofficial Yahoo Finance endpoints (no API key). US stocks are near real-time; many other exchanges are delayed 15-20 min.
+const CHART_URL = 'https://query1.finance.yahoo.com/v8/finance/chart/';
+const SPARK_URL = 'https://query1.finance.yahoo.com/v7/finance/spark';
+const SEARCH_URL = 'https://query2.finance.yahoo.com/v1/finance/search';
+const SPARK_BATCH_SIZE = 20;
+const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9.\-=^]{0,19}$/;
+const PRICED_IN_CURRENCY = new Set(['EQUITY', 'ETF', 'MUTUALFUND', 'CRYPTOCURRENCY']);
+
+// "$" for USD stocks, "CA$" for TSX, "€" for Euronext; indexes and forex get no symbol.
+function currencySymbol(meta) {
+  if (!PRICED_IN_CURRENCY.has(meta.instrumentType) || !meta.currency) return '';
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: meta.currency })
+      .formatToParts(0).find((p) => p.type === 'currency')?.value ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function normalizeSymbol(input) {
+  const symbol = String(input ?? '').trim().toUpperCase();
+  return SYMBOL_RE.test(symbol) ? symbol : null;
+}
+
+async function getJson(url) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function parseResult(symbol, result) {
+  const meta = result?.meta;
+  if (!meta || typeof meta.regularMarketPrice !== 'number') return null;
+
+  const price = meta.regularMarketPrice;
+  const previousClose = meta.previousClose ?? meta.chartPreviousClose;
+  const change = previousClose ? price - previousClose : 0;
+  const closes = result.indicators?.quote?.[0]?.close ?? [];
+  const period = meta.currentTradingPeriod;
+
+  return {
+    symbol,
+    name: meta.shortName || meta.longName || symbol,
+    currency: meta.currency ?? '',
+    currencySymbol: currencySymbol(meta),
+    price,
+    previousClose: previousClose ?? price,
+    change,
+    changePercent: previousClose ? (change / previousClose) * 100 : 0,
+    decimals: Math.min(Math.max(meta.priceHint ?? 2, 0), 6),
+    marketTime: meta.regularMarketTime ?? 0,
+    hasPrePost: meta.hasPrePostMarketData === true,
+    period: period?.regular
+      ? Object.fromEntries(['pre', 'regular', 'post'].map((k) => [k, period[k] && { start: period[k].start, end: period[k].end }]))
+      : null,
+    // [unixSeconds, price] for today's 5-minute bars, including pre/post-market.
+    points: (result.timestamp ?? []).map((t, i) => [t, closes[i]]).filter(([, c]) => typeof c === 'number'),
+    fetchedAt: Date.now(),
+  };
+}
+
+const nowSeconds = () => Date.now() / 1000;
+const within = (range, t) => range && t >= range.start && t < range.end;
+
+// 'pre' | 'regular' | 'post' | 'closed'
+function marketState(q, now = nowSeconds()) {
+  const p = q.period;
+  if (!p) return 'regular';
+  // 24-hour markets (crypto, forex): treat as open while trades keep coming in.
+  if (p.regular.end - p.regular.start >= 23 * 3600) return now - q.marketTime < 3600 ? 'regular' : 'closed';
+  if (within(p.regular, now)) return 'regular';
+  if (q.hasPrePost && within(p.pre, now)) return 'pre';
+  if (q.hasPrePost && within(p.post, now)) return 'post';
+  return 'closed';
+}
+
+// Latest pre-market or after-hours trade, compared with the regular-session price.
+function extendedQuote(q, now = nowSeconds()) {
+  if (!q.hasPrePost || !q.period || marketState(q, now) === 'regular') return null;
+  const last = q.points.at(-1);
+  if (!last) return null;
+  const [t, price] = last;
+  const session = t >= q.period.regular.end ? 'post' : t < q.period.regular.start ? 'pre' : null;
+  if (!session) return null;
+  const change = price - q.price;
+  return { session, price, change, changePercent: q.price ? (change / q.price) * 100 : 0 };
+}
+
+const QUERY = 'range=1d&interval=5m&includePrePost=true';
+
+async function fetchQuote(symbol) {
+  const json = await getJson(`${CHART_URL}${encodeURIComponent(symbol)}?${QUERY}`);
+  const quote = parseResult(symbol, json?.chart?.result?.[0]);
+  if (!quote) throw new Error(`No data for ${symbol}`);
+  return quote;
+}
+
+// One request for up to 20 symbols.
+async function fetchSparkBatch(symbols) {
+  const json = await getJson(`${SPARK_URL}?symbols=${symbols.map(encodeURIComponent).join(',')}&${QUERY}`);
+  const bySymbol = Object.fromEntries((json?.spark?.result ?? []).map((r) => [r.symbol, r.response?.[0]]));
+  return symbols.map((symbol) => parseResult(symbol, bySymbol[symbol]));
+}
+
+// Returns { [symbol]: quote | null }; a failed symbol never fails the whole batch.
+async function fetchQuotes(symbols) {
+  const result = {};
+  for (let i = 0; i < symbols.length; i += SPARK_BATCH_SIZE) {
+    const batch = symbols.slice(i, i + SPARK_BATCH_SIZE);
+    let quotes;
+    try {
+      quotes = await fetchSparkBatch(batch);
+    } catch {
+      // Fall back to one request per symbol if the batch endpoint is unavailable.
+      const settled = await Promise.allSettled(batch.map(fetchQuote));
+      quotes = settled.map((r) => (r.status === 'fulfilled' ? r.value : null));
+    }
+    batch.forEach((symbol, j) => { result[symbol] = quotes[j]; });
+  }
+  return result;
+}
+
+async function searchSymbols(query) {
+  const json = await getJson(
+    `${SEARCH_URL}?q=${encodeURIComponent(query)}&quotesCount=10&newsCount=0&listsCount=0`,
+  );
+  return (json?.quotes ?? [])
+    .map((q) => ({
+      symbol: normalizeSymbol(q.symbol),
+      name: q.shortname || q.longname || q.symbol,
+      exchange: q.exchDisp ?? q.exchange ?? '',
+      type: q.typeDisp ?? q.quoteType ?? '',
+    }))
+    .filter((q) => q.symbol);
+}
+
+module.exports = { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState, extendedQuote };
