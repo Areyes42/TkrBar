@@ -85,25 +85,25 @@
 
         <span class="label">Refresh:</span>
         <div>
-          <div class="slider-row"><span class="row-label">Prices every</span><input type="range" data-seconds="refreshSeconds"><output></output></div>
+          <div class="slider-row"><span class="row-label">Prices every</span><input type="range" data-setting="refreshSeconds"><output></output></div>
           <p class="hint">Under ~5 seconds, Yahoo may temporarily rate-limit you; the app backs off automatically.</p>
         </div>
 
         <span class="label">Rotate:</span>
         <div class="alerts">
           <div class="alert-row"><span class="row-label">Show</span><div class="segmented small" id="rotate-count"></div><span>at a time</span></div>
-          <div class="slider-row"><span class="row-label">Next page every</span><input type="range" data-seconds="rotateSeconds"><output></output></div>
+          <div class="slider-row"><span class="row-label">Next page every</span><input type="range" data-setting="rotateSeconds"><output></output></div>
         </div>
 
         <span class="label">Hours:</span>
         <div class="alerts">
           <label class="inline"><input type="checkbox" id="alternate-extended"> Alternate close and pre/after-hours prices</label>
-          <div class="slider-row"><span class="row-label">Switch every</span><input type="range" data-seconds="alternateSeconds"><output></output></div>
+          <div class="slider-row"><span class="row-label">Switch every</span><input type="range" data-setting="alternateSeconds"><output></output></div>
           <p class="hint">Each ticker switches between its closing price and its pre-market / after-hours price, marked with a PRE or AH badge. Replaces the separate Pre/After-Hours element.</p>
 
-          <label class="inline"><input type="checkbox" id="earnings-movers"> Cycle through today's biggest earnings reporters</label>
-          <div class="alert-row"><span class="row-label">Top</span><div class="segmented small" id="earnings-count"></div><span>companies</span></div>
-          <div class="slider-row"><span class="row-label">Next company every</span><input type="range" data-seconds="earningsSeconds"><output></output></div>
+          <label class="inline"><input type="checkbox" id="earnings-movers"> Cycle through today's most-watched earnings reporters</label>
+          <div class="slider-row"><span class="row-label">Top companies</span><input type="range" data-setting="earningsCount"><output></output></div>
+          <div class="slider-row"><span class="row-label">Next company every</span><input type="range" data-setting="earningsSeconds"><output></output></div>
           <p class="hint">During US pre-market and after hours, adds an ER slot with the companies reporting that session, most watched first: ranked by Yahoo's trending tickers and unusual trading volume, with market cap as a tie-breaker. Earnings calendar from Nasdaq.</p>
         </div>
       </div>

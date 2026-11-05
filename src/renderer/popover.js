@@ -718,16 +718,18 @@ function renderSliders() {
   const disabled = {
     rotateSeconds: !draft.rotateCount,
     alternateSeconds: !draft.alternateExtended,
+    earningsCount: !draft.earningsMovers,
     earningsSeconds: !draft.earningsMovers,
   };
-  for (const input of document.querySelectorAll('[data-seconds]')) {
-    const key = input.dataset.seconds;
-    input.min = state.seconds.min;
-    input.max = state.seconds.max;
+  for (const input of document.querySelectorAll('[data-setting]')) {
+    const key = input.dataset.setting;
+    const { min, max, unit } = state.ranges[key];
+    input.min = min;
+    input.max = max;
     input.step = 1;
     input.value = draft[key];
     input.disabled = !!disabled[key];
-    input.nextElementSibling.textContent = `${draft[key]} s`;
+    input.nextElementSibling.textContent = `${draft[key]}${unit}`;
     input.closest('.slider-row').classList.toggle('disabled', !!disabled[key]);
   }
 }
@@ -751,10 +753,6 @@ function renderOptions() {
   });
   $('#alternate-extended').checked = draft.alternateExtended;
   $('#earnings-movers').checked = draft.earningsMovers;
-  segmented($('#earnings-count'), state.earningsCounts, draft.earningsCount, String, (v) => {
-    draft.earningsCount = v;
-    renderOptions();
-  });
   renderSliders();
 }
 
@@ -845,9 +843,9 @@ function stopPreview() {
   previewAnimator = null;
 }
 
-for (const input of document.querySelectorAll('[data-seconds]')) {
+for (const input of document.querySelectorAll('[data-setting]')) {
   input.addEventListener('input', () => {
-    draft[input.dataset.seconds] = Number(input.value);
+    draft[input.dataset.setting] = Number(input.value);
     renderSliders();
   });
 }

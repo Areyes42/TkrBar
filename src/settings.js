@@ -12,7 +12,7 @@ const ANIMATIONS = ['none', 'soft', 'fade', 'blur', 'roll', 'slide', 'flip', 'fl
 // Per-ticker visibility by US session: always (default), 'regular' = hide in pre-market/after hours,
 // 'extended' = only in pre-market/after hours.
 const SHOW_OPTIONS = ['regular', 'extended'];
-const EARNINGS_COUNTS = [3, 5, 10];
+const EARNINGS_COUNT = { min: 1, max: 50 };
 const MAX_LABEL_LENGTH = 16;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -107,7 +107,9 @@ function sanitize(raw = {}) {
   }
   if (ANIMATIONS.includes(raw.animation)) s.animation = raw.animation;
   if (ANIMATIONS.includes(raw.earningsAnimation)) s.earningsAnimation = raw.earningsAnimation;
-  if (EARNINGS_COUNTS.includes(raw.earningsCount)) s.earningsCount = raw.earningsCount;
+  if (Number.isInteger(raw.earningsCount)) {
+    s.earningsCount = Math.min(EARNINGS_COUNT.max, Math.max(EARNINGS_COUNT.min, raw.earningsCount));
+  }
   if (ROTATE_COUNTS.includes(raw.rotateCount)) s.rotateCount = raw.rotateCount;
   if (raw.tickerOptions && typeof raw.tickerOptions === 'object') {
     for (const [key, o] of Object.entries(raw.tickerOptions)) {
@@ -153,7 +155,8 @@ module.exports = {
   SECONDS,
   ROTATE_COUNTS,
   ANIMATIONS,
-  EARNINGS_COUNTS,
+  EARNINGS_COUNT,
+  TIMING_KEYS,
   ELEMENT_LABELS,
   COLOR_LABELS,
 };

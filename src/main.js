@@ -375,13 +375,12 @@ function buildMenu() {
     click: () => openQuotePage(symbol),
   }));
   const reporters = earningsSymbols();
-  const earningsItems = reporters.length
-    ? [
-      { type: 'separator' },
-      { label: usExtendedSession() === 'post' ? 'Reporting After the Close Today' : 'Reporting Before the Open Today', enabled: false },
-      ...reporters.map((symbol) => ({ label: formatMenuLine(symbol, quotes[symbol]), click: () => openQuotePage(symbol) })),
-    ]
-    : [];
+  const reporterTitle = usExtendedSession() === 'post' ? 'Reporting After the Close Today' : 'Reporting Before the Open Today';
+  const reporterItems = reporters.map((symbol) => ({ label: formatMenuLine(symbol, quotes[symbol]), click: () => openQuotePage(symbol) }));
+  // Long lists go in a submenu so the menu stays a manageable height.
+  const earningsItems = !reporters.length ? [] : reporters.length > 10
+    ? [{ type: 'separator' }, { label: `${reporterTitle} (${reporters.length})`, submenu: reporterItems }]
+    : [{ type: 'separator' }, { label: reporterTitle, enabled: false }, ...reporterItems];
 
   return Menu.buildFromTemplate([
     ...(tickerItems.length ? tickerItems : [{ label: 'No tickers – open Settings to add some', enabled: false }]),
@@ -564,7 +563,11 @@ function getPopoverState() {
     animations: store.ANIMATIONS,
     seconds: store.SECONDS,
     rotateCounts: store.ROTATE_COUNTS,
-    earningsCounts: store.EARNINGS_COUNTS,
+    // Slider bounds and units, keyed by setting.
+    ranges: {
+      ...Object.fromEntries(store.TIMING_KEYS.map((key) => [key, { ...store.SECONDS, unit: ' s' }])),
+      earningsCount: { ...store.EARNINGS_COUNT, unit: '' },
+    },
     elements: store.ELEMENT_LABELS,
     colorLabels: store.COLOR_LABELS,
     maxLabelLength: store.MAX_LABEL_LENGTH,
