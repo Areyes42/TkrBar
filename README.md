@@ -6,10 +6,14 @@ A free, open source (MIT) ticker for stocks, indexes, currencies and crypto that
 - Track tickers from NYSE, NASDAQ, AMEX, Euronext, TSX, indexes, forex and crypto
 - Search tickers by company name or symbol with live suggestions
 - Build your own layout: drag Ticker Name, Price, Price Change, Percentage Change, Pre/After-Hours and a mini Chart onto up to 3 stacked lines
-- Double-click a ticker for an intraday chart, a custom short label (e.g. "S&P" for `^GSPC`) and price alerts
+- Double-click a ticker for an intraday chart, a custom short label (e.g. "S&P" for `^GSPC`), price alerts, and when to show it (always, hide in pre/after hours, or only in pre/after hours)
 - Optional: pause updates and dim tickers while their market is closed, and rotate through tickers a few at a time
+- Optional animations for price changes and rotation (slide, fade or flash), with a live preview
+- Steady layout (on by default): fixed-width digits and reserved space for every value, badge and rotating slot, so updates don't shift the menu bar
+- Optional: alternate each ticker between its closing price and its pre-market / after-hours price (PRE / AH badge)
+- Optional: during US pre-market and after hours, cycle through the day's biggest earnings reporters (ER badge; calendar from Nasdaq)
 - Custom colors (presets, hex, or the system color picker) for up/down price, price change, percentage change and symbol; optional bold font
-- Quotes refresh every 5 s – 10 min (default 60 s), batched into one request per 20 tickers
+- Quotes refresh every 1–60 s (default 60 s), batched into one request per 20 tickers
 - Right-click the icon and pick a ticker to open it on Yahoo Finance
 - Launch at login
 - No account, no API key, no tracking

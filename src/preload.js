@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('ticker', {
   // Popover
   onOpen: (callback) => ipcRenderer.on('popover:open', (_event, state) => callback(state)),
   onPlacement: (callback) => ipcRenderer.on('popover:placement', (_event, placement) => callback(placement)),
+  onShowOptions: (callback) => ipcRenderer.on('popover:show-options', () => callback()),
   lookup: (symbol) => ipcRenderer.invoke('tickers:lookup', symbol),
   search: (query) => ipcRenderer.invoke('tickers:search', query),
   details: (symbol) => ipcRenderer.invoke('ticker:details', symbol),
@@ -16,6 +17,7 @@ contextBridge.exposeInMainWorld('ticker', {
   pinPopover: (pinned) => ipcRenderer.send('popover:pin', pinned),
   resizePopover: (height) => ipcRenderer.send('popover:resize', height),
   showGearMenu: (x, y) => ipcRenderer.send('popover:gear', x, y),
+  previewAnimation: (style) => ipcRenderer.send('animation:preview', style),
 
   // Floating ticker bar
   resizeStrip: (width) => ipcRenderer.send('strip:resize', width),

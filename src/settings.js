@@ -5,9 +5,14 @@ const { normalizeSymbol } = require('./quotes');
 
 const MAX_TICKERS = 50;
 const LINE_COUNT = 3;
-const REFRESH_OPTIONS = [5, 10, 15, 30, 60, 120, 300, 600];
+const SECONDS = { min: 1, max: 60 };
+const TIMING_KEYS = ['refreshSeconds', 'rotateSeconds', 'alternateSeconds', 'earningsSeconds'];
 const ROTATE_COUNTS = [0, 1, 2, 3, 4, 5];
-const ROTATE_SECONDS = [3, 5, 10, 15];
+const ANIMATIONS = ['none', 'soft', 'fade', 'blur', 'roll', 'slide', 'flip', 'flash', 'glow'];
+// Per-ticker visibility by US session: always (default), 'regular' = hide in pre-market/after hours,
+// 'extended' = only in pre-market/after hours.
+const SHOW_OPTIONS = ['regular', 'extended'];
+const EARNINGS_COUNTS = [3, 5, 10];
 const MAX_LABEL_LENGTH = 16;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -29,6 +34,7 @@ const COLOR_LABELS = {
   percentPos: 'Percentage Change +',
   percentNeg: 'Percentage Change -',
   symbol: 'Symbol',
+  badge: 'AH / PRE / ER Badge',
 };
 
 const defaults = () => ({
@@ -44,14 +50,24 @@ const defaults = () => ({
     percentPos: '#30d158',
     percentNeg: '#ff453a',
     symbol: '#8e8e93',
+    badge: '#bf5af2',
   },
   refreshSeconds: 60,
+  animation: 'none',
+  earningsAnimation: 'none',
+  // Fixed-width digits and reserved space per value so updates don't shift things around.
+  fixedLayout: true,
+  alternateExtended: false,
+  alternateSeconds: 3,
+  earningsMovers: false,
+  earningsCount: 5,
+  earningsSeconds: 3,
   pauseWhenClosed: false,
   dimWhenClosed: false,
   alertsEnabled: false,
   rotateCount: 0,
   rotateSeconds: 5,
-  // { [symbol]: { label?, alertAbove?, alertBelow?, alertMove?, moveAlertedOn? } }
+  // { [symbol]: { label?, show?, alertAbove?, alertBelow?, alertMove?, moveAlertedOn? } }
   tickerOptions: {},
   // The macOS menu bar can show text directly; the Windows tray cannot, so use the floating bar there.
   showStrip: process.platform !== 'darwin',
@@ -79,18 +95,27 @@ function sanitize(raw = {}) {
       if (HEX_COLOR.test(raw.colors[key])) s.colors[key] = raw.colors[key];
     }
   }
-  if (REFRESH_OPTIONS.includes(raw.refreshSeconds)) s.refreshSeconds = raw.refreshSeconds;
-  for (const key of ['pauseWhenClosed', 'dimWhenClosed', 'alertsEnabled', 'showStrip']) {
+  // Older versions used one shared `cycleSeconds` for alternation and the earnings slot.
+  if (raw.cycleSeconds !== undefined) {
+    raw = { alternateSeconds: raw.cycleSeconds, earningsSeconds: raw.cycleSeconds, ...raw };
+  }
+  for (const key of TIMING_KEYS) {
+    if (Number.isInteger(raw[key])) s[key] = Math.min(SECONDS.max, Math.max(SECONDS.min, raw[key]));
+  }
+  for (const key of ['pauseWhenClosed', 'dimWhenClosed', 'alertsEnabled', 'showStrip', 'alternateExtended', 'earningsMovers', 'fixedLayout']) {
     if (typeof raw[key] === 'boolean') s[key] = raw[key];
   }
+  if (ANIMATIONS.includes(raw.animation)) s.animation = raw.animation;
+  if (ANIMATIONS.includes(raw.earningsAnimation)) s.earningsAnimation = raw.earningsAnimation;
+  if (EARNINGS_COUNTS.includes(raw.earningsCount)) s.earningsCount = raw.earningsCount;
   if (ROTATE_COUNTS.includes(raw.rotateCount)) s.rotateCount = raw.rotateCount;
-  if (ROTATE_SECONDS.includes(raw.rotateSeconds)) s.rotateSeconds = raw.rotateSeconds;
   if (raw.tickerOptions && typeof raw.tickerOptions === 'object') {
     for (const [key, o] of Object.entries(raw.tickerOptions)) {
       const symbol = normalizeSymbol(key);
       if (!symbol || !s.tickers.includes(symbol) || !o || typeof o !== 'object') continue;
       const clean = {};
       if (typeof o.label === 'string' && o.label.trim()) clean.label = o.label.trim().slice(0, MAX_LABEL_LENGTH);
+      if (SHOW_OPTIONS.includes(o.show)) clean.show = o.show;
       for (const k of ['alertAbove', 'alertBelow', 'alertMove']) {
         if (Number.isFinite(o[k]) && o[k] > 0) clean[k] = o[k];
       }
@@ -125,9 +150,10 @@ module.exports = {
   sanitize,
   MAX_TICKERS,
   MAX_LABEL_LENGTH,
-  REFRESH_OPTIONS,
+  SECONDS,
   ROTATE_COUNTS,
-  ROTATE_SECONDS,
+  ANIMATIONS,
+  EARNINGS_COUNTS,
   ELEMENT_LABELS,
   COLOR_LABELS,
 };

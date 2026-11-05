@@ -2,12 +2,18 @@ const $ = (selector) => document.querySelector(selector);
 
 const LINE_NAMES = ['First', 'Second', 'Third'];
 const PALETTE_ORDER = ['name', 'percent', 'price', 'change', 'extended', 'chart'];
-const COLOR_ORDER = ['pricePos', 'priceNeg', 'changePos', 'changeNeg', 'percentPos', 'percentNeg', 'symbol'];
+const COLOR_ORDER = ['pricePos', 'priceNeg', 'changePos', 'changeNeg', 'percentPos', 'percentNeg', 'symbol', 'badge'];
 const PRESETS = [
   '#30d158', '#66d4cf', '#40c8e0', '#0a84ff', '#5e5ce6', '#bf5af2', '#ff375f', '#ff453a',
   '#ff9f0a', '#ffd60a', '#ac8e68', '#ffffff', '#d1d1d6', '#8e8e93', '#48484a', '#000000',
 ];
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+// [chip label in the details sheet, suffix on the ticker token]
+const SHOW_LABELS = {
+  always: ['Always', ''],
+  regular: ['Hide in pre/after hours', ' · market hours'],
+  extended: ['Only in pre/after hours', ' · pre/after hours'],
+};
 
 let state = null;
 let draft = null;
@@ -47,7 +53,8 @@ const fields = [
 function tickerTokenLabel(symbol) {
   const o = draft.tickerOptions[symbol] ?? {};
   const hasAlert = draft.alertsEnabled && (o.alertAbove || o.alertBelow || o.alertMove);
-  return `${symbol}${o.label ? ` (${o.label})` : ''}${names[symbol] ? ` - ${names[symbol]}` : ''}${hasAlert ? ' 🔔' : ''}`;
+  const show = SHOW_LABELS[o.show]?.[1] ?? '';
+  return `${symbol}${o.label ? ` (${o.label})` : ''}${names[symbol] ? ` - ${names[symbol]}` : ''}${show}${hasAlert ? ' 🔔' : ''}`;
 }
 
 function renderFields() {
@@ -436,7 +443,16 @@ document.addEventListener('mousedown', (e) => {
 
 let sheetSymbol = null;
 let sheetDetails = null;
+let sheetShow = 'always';
 let chartHoverX = null;
+
+function renderSheetShow() {
+  segmented($('#sheet-show'), Object.keys(SHOW_LABELS), sheetShow, (v) => SHOW_LABELS[v][0], (v) => {
+    sheetShow = v;
+    renderSheetShow();
+    updateTickerOptions();
+  });
+}
 
 async function openSheet(symbol) {
   sheetSymbol = symbol;
@@ -446,6 +462,8 @@ async function openSheet(symbol) {
   selected = null;
 
   const o = draft.tickerOptions[symbol] ?? {};
+  sheetShow = o.show ?? 'always';
+  renderSheetShow();
   $('#sheet-symbol').textContent = symbol;
   $('#sheet-name').textContent = names[symbol] ?? '';
   $('#sheet-label').value = o.label ?? '';
@@ -493,6 +511,7 @@ function updateTickerOptions() {
   const prev = draft.tickerOptions[sheetSymbol] ?? {};
   const next = {
     label: $('#sheet-label').value.trim() || undefined,
+    show: sheetShow === 'always' ? undefined : sheetShow,
     alertAbove: number('#alert-above'),
     alertBelow: number('#alert-below'),
     alertMove: number('#alert-move'),
@@ -665,12 +684,206 @@ $('#sheet-chart').addEventListener('mouseleave', () => {
   drawChart();
 });
 
+// ---------- Motion & timing sheet ----------
+
+const ANIMATION_INFO = {
+  none: ['None', 'changes instantly.'],
+  soft: ['Soft slide', 'drifts a few pixels while cross-fading.'],
+  fade: ['Fade', 'cross-fades.'],
+  blur: ['Blur', 'blurs out and the new value comes into focus.'],
+  roll: ['Roll digits', 'rolls only the digits that changed, like an odometer.'],
+  slide: ['Slide', 'rolls a full line: up when a price rises, down when it falls.'],
+  flip: ['Flip', 'flips over like a split-flap board.'],
+  flash: ['Flash', 'briefly glows behind in its up/down color.'],
+  glow: ['Glow', 'briefly gives the text a soft halo in its up/down color.'],
+};
+const PREVIEW_INTERVAL_MS = 1600;
+
+let optionsOpen = false;
+let previewAnimator = null;
+let previewTimer = null;
+
+function segmented(container, values, current, label, onPick) {
+  container.replaceChildren(...values.map((value) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label(value);
+    b.classList.toggle('active', value === current);
+    b.addEventListener('click', () => onPick(value));
+    return b;
+  }));
+}
+
+function renderSliders() {
+  const disabled = {
+    rotateSeconds: !draft.rotateCount,
+    alternateSeconds: !draft.alternateExtended,
+    earningsSeconds: !draft.earningsMovers,
+  };
+  for (const input of document.querySelectorAll('[data-seconds]')) {
+    const key = input.dataset.seconds;
+    input.min = state.seconds.min;
+    input.max = state.seconds.max;
+    input.step = 1;
+    input.value = draft[key];
+    input.disabled = !!disabled[key];
+    input.nextElementSibling.textContent = `${draft[key]} s`;
+    input.closest('.slider-row').classList.toggle('disabled', !!disabled[key]);
+  }
+}
+
+function renderOptions() {
+  const pickAnimation = (key) => (v) => {
+    draft[key] = v;
+    renderOptions();
+    restartPreview();
+  };
+  segmented($('#animation'), state.animations, draft.animation, (v) => ANIMATION_INFO[v][0], pickAnimation('animation'));
+  segmented($('#earnings-animation'), state.animations, draft.earningsAnimation, (v) => ANIMATION_INFO[v][0], pickAnimation('earningsAnimation'));
+  $('#animation-hint').textContent = `Tickers: a changed value ${ANIMATION_INFO[draft.animation][1]} `
+    + `Earnings slot: ${ANIMATION_INFO[draft.earningsAnimation][1]}`;
+  $('#preview-menubar').disabled = draft.animation === 'none' && draft.earningsAnimation === 'none';
+  $('#fixed-layout').checked = draft.fixedLayout;
+
+  segmented($('#rotate-count'), state.rotateCounts, draft.rotateCount, (n) => (n ? String(n) : 'Off'), (v) => {
+    draft.rotateCount = v;
+    renderOptions();
+  });
+  $('#alternate-extended').checked = draft.alternateExtended;
+  $('#earnings-movers').checked = draft.earningsMovers;
+  segmented($('#earnings-count'), state.earningsCounts, draft.earningsCount, String, (v) => {
+    draft.earningsCount = v;
+    renderOptions();
+  });
+  renderSliders();
+}
+
+function openOptions() {
+  if (sheetSymbol) closeSheet();
+  cancelSearch();
+  closePicker();
+  optionsOpen = true;
+  renderOptions();
+  $('#main-view').hidden = true;
+  $('#options').hidden = false;
+  restartPreview();
+}
+
+function closeOptions() {
+  optionsOpen = false;
+  stopPreview();
+  $('#options').hidden = true;
+  $('#main-view').hidden = false;
+}
+
+const demo = (symbol, price, percent, badge) => ({ symbol, price, percent, badge });
+
+function demoColumn(key, { symbol, price, percent, badge }) {
+  const c = draft.colors;
+  const up = percent >= 0;
+  const first = [{ id: 'name', text: symbol, color: c.symbol }];
+  if (badge) first.push({ id: 'badge', badge, color: c.badge });
+  first.push({ id: 'price', text: `$${price.toFixed(2)}`, value: price, color: up ? c.pricePos : c.priceNeg });
+  const second = [{ id: 'percent', text: `${percent.toFixed(2)}%`, value: percent, color: up ? c.percentPos : c.percentNeg }];
+  return { key, lines: [first, second] };
+}
+
+// [transition, caption, ticker, earnings slot, onlyEarningsChanges] — loops while the sheet is open.
+const PREVIEW_STEPS = [
+  ['update', 'Price rises', demo('AAPL', 230.58, 1.40), demo('ARM', 183.60, -4.28, 'ER')],
+  ['cycle', 'Earnings slot: next company', demo('AAPL', 230.58, 1.40), demo('QCOM', 171.25, 3.12, 'ER'), true],
+  ['update', 'Price falls', demo('AAPL', 229.86, 1.09), demo('QCOM', 170.90, 2.91, 'ER')],
+  ['cycle', 'Switches to the after-hours price', demo('AAPL', 231.40, 0.67, 'AH'), demo('QCOM', 170.90, 2.91, 'ER')],
+  ['cycle', 'Earnings slot: next company', demo('AAPL', 231.40, 0.67, 'AH'), demo('MELI', 2051.10, -6.02, 'ER'), true],
+  ['cycle', 'Back to the closing price', demo('AAPL', 229.86, 1.09), demo('MELI', 2051.10, -6.02, 'ER')],
+  ['cycle', 'Next ticker (rotation)', demo('NVDA', 141.07, -0.84), demo('ARM', 183.60, -4.28, 'ER')],
+  ['cycle', 'Next ticker (rotation)', demo('AAPL', 230.12, 1.20), demo('ARM', 183.60, -4.28, 'ER')],
+];
+
+function restartPreview() {
+  stopPreview();
+  if (document.hidden) return;
+  const height = window.TickerCanvas.HEIGHT;
+  const showEarnings = draft.earningsMovers;
+  const steps = PREVIEW_STEPS.filter((step) => showEarnings || !step[4]);
+  previewAnimator = new window.TickerCanvas.Animator($('#preview-canvas'), (canvas, width) => {
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  });
+  const alternatives = (index) => (draft.fixedLayout
+    ? PREVIEW_STEPS.map((step) => demoColumn('', step[index]).lines)
+    : undefined);
+  const payload = (ticker, earnings, transition) => ({
+    columns: [
+      { ...demoColumn(draft.fixedLayout ? 'slot-0' : ticker.symbol, ticker), animation: draft.animation, alternatives: alternatives(2) },
+      ...(showEarnings
+        ? [{ ...demoColumn('earnings', earnings), animation: draft.earningsAnimation, alternatives: alternatives(3) }]
+        : []),
+    ],
+    oneLineFontSize: draft.oneLineFontSize,
+    bold: draft.bold,
+    fixedLayout: draft.fixedLayout,
+    transition,
+  });
+  previewAnimator.render(payload(demo('AAPL', 230.12, 1.20), demo('ARM', 183.60, -4.28, 'ER'), 'none'));
+  $('#preview-caption').textContent = '';
+
+  let step = 0;
+  const tick = () => {
+    const [transition, caption, ticker, earnings] = steps[step++ % steps.length];
+    previewAnimator.render(payload(ticker, earnings, transition));
+    $('#preview-caption').textContent = caption;
+    previewTimer = setTimeout(tick, PREVIEW_INTERVAL_MS);
+  };
+  previewTimer = setTimeout(tick, PREVIEW_INTERVAL_MS / 2);
+}
+
+function stopPreview() {
+  clearTimeout(previewTimer);
+  previewTimer = null;
+  previewAnimator?.stop();
+  previewAnimator = null;
+}
+
+for (const input of document.querySelectorAll('[data-seconds]')) {
+  input.addEventListener('input', () => {
+    draft[input.dataset.seconds] = Number(input.value);
+    renderSliders();
+  });
+}
+$('#alternate-extended').addEventListener('change', (e) => {
+  draft.alternateExtended = e.target.checked;
+  renderSliders();
+});
+$('#fixed-layout').addEventListener('change', (e) => {
+  draft.fixedLayout = e.target.checked;
+  restartPreview();
+});
+$('#earnings-movers').addEventListener('change', (e) => {
+  draft.earningsMovers = e.target.checked;
+  renderSliders();
+  restartPreview();
+});
+$('#preview-menubar').addEventListener('click', () => {
+  window.ticker.previewAnimation({ tickers: draft.animation, earnings: draft.earningsAnimation });
+});
+$('#open-options').addEventListener('click', openOptions);
+$('#options-back').addEventListener('click', closeOptions);
+$('#options-done').addEventListener('click', closeOptions);
+window.ticker.onShowOptions(openOptions);
+// Don't keep the preview animating while the popover is hidden.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPreview();
+  else if (optionsOpen) restartPreview();
+});
+
 // ---------- Keyboard, buttons, window ----------
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (pickerKey) closePicker();
     else if (sheetSymbol) closeSheet();
+    else if (optionsOpen) closeOptions();
     else window.ticker.hidePopover();
   } else if ((e.key === 'Backspace' || e.key === 'Delete') && selected && !(e.target instanceof HTMLInputElement)) {
     e.preventDefault();
@@ -714,7 +927,7 @@ window.ticker.onOpen((newState) => {
   systemColorKey = null;
   sheetSymbol = null;
   $('#sheet').hidden = true;
-  $('#main-view').hidden = false;
+  closeOptions();
   closePicker();
   cancelSearch();
   setStatus('');

@@ -31,6 +31,15 @@ body {
 
 .ticker.dim { opacity: 0.45; }
 
+.badge {
+  padding: 0 3px;
+  border: 1px solid;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
+}
+
 .none { color: #888; }
 
 .menu {

@@ -45,13 +45,76 @@
     </div>
 
     <footer>
-      <label class="inline">Bold Font: <input type="checkbox" id="bold"></label>
+      <div class="inline">
+        <label class="inline">Bold Font: <input type="checkbox" id="bold"></label>
+        <button type="button" class="link" id="open-options">Motion &amp; Timing…</button>
+      </div>
       <div class="buttons">
         <button type="button" id="cancel">Cancel</button>
         <button type="button" id="ok" class="primary">OK</button>
       </div>
     </footer>
     </div>
+
+    <section class="sheet" id="options" hidden>
+      <div class="sheet-header">
+        <button type="button" class="back" id="options-back">‹ Back</button>
+        <div class="sheet-title"><strong>Motion &amp; Timing</strong></div>
+      </div>
+
+      <div class="form">
+        <span class="label">Layout:</span>
+        <div>
+          <label class="inline"><input type="checkbox" id="fixed-layout"> Keep positions steady</label>
+          <p class="hint">Uses fixed-width digits and reserves space for each value, badge and rotating slot, so updates don't push anything sideways. The menu bar item can grow but won't shrink until you change settings.</p>
+        </div>
+
+        <span class="label">Animate:</span>
+        <div class="alerts">
+          <div class="alert-row top"><span class="row-label">Tickers</span><div class="chips" id="animation"></div></div>
+          <div class="alert-row top"><span class="row-label">Earnings slot</span><div class="chips" id="earnings-animation"></div></div>
+          <p class="hint" id="animation-hint"></p>
+          <div class="preview">
+            <canvas id="preview-canvas"></canvas>
+          </div>
+          <div class="preview-footer">
+            <span class="hint" id="preview-caption"></span>
+            <button type="button" class="link" id="preview-menubar">Preview in menu bar</button>
+          </div>
+        </div>
+
+        <span class="label">Refresh:</span>
+        <div>
+          <div class="slider-row"><span class="row-label">Prices every</span><input type="range" data-seconds="refreshSeconds"><output></output></div>
+          <p class="hint">Under ~5 seconds, Yahoo may temporarily rate-limit you; the app backs off automatically.</p>
+        </div>
+
+        <span class="label">Rotate:</span>
+        <div class="alerts">
+          <div class="alert-row"><span class="row-label">Show</span><div class="segmented small" id="rotate-count"></div><span>at a time</span></div>
+          <div class="slider-row"><span class="row-label">Next page every</span><input type="range" data-seconds="rotateSeconds"><output></output></div>
+        </div>
+
+        <span class="label">Hours:</span>
+        <div class="alerts">
+          <label class="inline"><input type="checkbox" id="alternate-extended"> Alternate close and pre/after-hours prices</label>
+          <div class="slider-row"><span class="row-label">Switch every</span><input type="range" data-seconds="alternateSeconds"><output></output></div>
+          <p class="hint">Each ticker switches between its closing price and its pre-market / after-hours price, marked with a PRE or AH badge. Replaces the separate Pre/After-Hours element.</p>
+
+          <label class="inline"><input type="checkbox" id="earnings-movers"> Cycle through today's biggest earnings reporters</label>
+          <div class="alert-row"><span class="row-label">Top</span><div class="segmented small" id="earnings-count"></div><span>companies</span></div>
+          <div class="slider-row"><span class="row-label">Next company every</span><input type="range" data-seconds="earningsSeconds"><output></output></div>
+          <p class="hint">During US pre-market and after hours, adds an ER slot with the companies reporting that session, largest by market cap first. Earnings calendar from Nasdaq.</p>
+        </div>
+      </div>
+
+      <footer>
+        <span></span>
+        <div class="buttons">
+          <button type="button" id="options-done" class="primary">Done</button>
+        </div>
+      </footer>
+    </section>
 
     <section class="sheet" id="sheet" hidden>
       <div class="sheet-header">
@@ -71,6 +134,12 @@
         <div>
           <input class="text" id="sheet-label" spellcheck="false" autocomplete="off">
           <p class="hint">Shown instead of the symbol in the menu bar. Leave empty to use the symbol.</p>
+        </div>
+
+        <span class="label">Show:</span>
+        <div>
+          <div class="chips" id="sheet-show"></div>
+          <p class="hint">E.g. hide ^VIX after the close, or show a ticker only in pre-market and after hours (US: 4:00–9:30 ET and the 4 hours after the close, skipping NYSE holidays).</p>
         </div>
 
         <span class="label">Alerts:</span>
@@ -102,6 +171,7 @@
 
     <ul class="suggestions" id="suggestions" hidden></ul>
   </main>
+  <script src="ticker-render.js"></script>
   <script src="popover.js"></script>
 </body>
 </html>

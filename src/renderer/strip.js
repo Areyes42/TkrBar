@@ -27,6 +27,13 @@ function render(items) {
       ticker.append(...item.lines.flat().map((segment) => {
         if (segment.chart) return sparkline(segment);
         const span = document.createElement('span');
+        if (segment.badge) {
+          span.className = 'badge';
+          span.textContent = segment.badge;
+          span.style.color = segment.color;
+          span.style.borderColor = segment.color;
+          return span;
+        }
         span.textContent = segment.text;
         span.style.color = segment.color;
         return span;

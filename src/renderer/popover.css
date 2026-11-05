@@ -273,7 +273,100 @@ h1 {
   font: inherit;
 }
 
-.sheet footer { padding-left: 0; }
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.segmented button {
+  padding: 3px 12px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.segmented button:first-child { border-left: 0; }
+
+.segmented button.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.segmented.small button { padding: 1px 8px; }
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chips button {
+  padding: 1px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chips button.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.alert-row.top { align-items: flex-start; }
+
+.preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  margin-top: 8px;
+  border-radius: 6px;
+  /* Approximates a dark menu bar. */
+  background: #1c1c1e;
+}
+
+.preview-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.preview-footer .hint { margin: 0; }
+
+.row-label {
+  min-width: 118px;
+  color: var(--muted);
+}
+
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slider-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.slider-row output {
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-row.disabled { opacity: 0.45; }
 
 .section-title { margin: 2px 0 6px; }
 
@@ -334,8 +427,10 @@ footer {
   align-items: center;
   justify-content: space-between;
   margin-top: 14px;
-  padding-left: 68px;
+  white-space: nowrap;
 }
+
+footer .inline { gap: 14px; }
 
 .buttons {
   display: flex;

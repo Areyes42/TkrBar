@@ -18,32 +18,41 @@ function sparkline(q) {
   return q.points.filter((_, i) => i % step === 0 || i === q.points.length - 1).map(([, price]) => price);
 }
 
-// A colored text segment ({ text, color }) or a mini chart segment ({ chart, base, color }).
-function segment(element, symbol, q, settings) {
+const SESSION_BADGE = { pre: 'PRE', post: 'AH' };
+
+// Segments are { id, text, color, value? }, { id, chart, base, color } or { id, badge, color }.
+// `ext` (an extendedQuote) swaps price/change/percent for their pre/after-hours values.
+function segment(element, symbol, q, settings, ext) {
   const { colors } = settings;
   const pick = (kind, n) => colors[`${kind}${n < 0 ? 'Neg' : 'Pos'}`];
+  const id = element;
 
-  if (element === 'name') return { text: settings.tickerOptions[symbol]?.label || symbol, color: colors.symbol };
-  if (!q) return element === 'price' ? { text: '–', color: colors.symbol } : null;
+  if (element === 'name') return { id, text: settings.tickerOptions[symbol]?.label || symbol, color: colors.symbol };
+  if (!q) return element === 'price' ? { id, text: '–', color: colors.symbol } : null;
+
+  const price = ext?.price ?? q.price;
+  const change = ext?.change ?? q.change;
+  const changePercent = ext?.changePercent ?? q.changePercent;
 
   switch (element) {
     case 'price':
-      return { text: money(q, q.price), color: pick('price', q.change) };
+      return { id, text: money(q, price), value: price, color: pick('price', change) };
     case 'change':
-      return { text: number(q.change, q.decimals), color: pick('change', q.change) };
+      return { id, text: number(change, q.decimals), value: change, color: pick('change', change) };
     case 'percent':
-      return { text: `${number(q.changePercent, 2)}%`, color: pick('percent', q.change) };
+      return { id, text: `${number(changePercent, 2)}%`, value: changePercent, color: pick('percent', change) };
     case 'extended': {
-      const ext = extendedQuote(q);
-      if (!ext) return null;
+      const e = extendedQuote(q);
+      if (!e) return null;
       return {
-        text: `${SESSION_SHORT[ext.session]} ${money(q, ext.price)} ${signed(ext.changePercent, 2)}%`,
-        color: pick('percent', ext.change),
+        id,
+        text: `${SESSION_SHORT[e.session]} ${money(q, e.price)} ${signed(e.changePercent, 2)}%`,
+        color: pick('percent', e.change),
       };
     }
     case 'chart': {
       const values = sparkline(q);
-      return values && { chart: values, base: q.previousClose, color: pick('price', q.change) };
+      return values && { id, chart: values, base: q.previousClose, color: pick('price', q.change) };
     }
     default:
       return null;
@@ -51,10 +60,28 @@ function segment(element, symbol, q, settings) {
 }
 
 // One entry per configured display line, each a list of segments.
-function tickerLines(symbol, q, settings) {
-  return settings.lines
+// view.extended: show pre/after-hours values (with an AH/PRE badge) when available.
+// view.badge: force a badge, e.g. 'ER' for the earnings slot.
+function tickerLines(symbol, q, settings, view = {}) {
+  const ext = q && view.extended ? extendedQuote(q) : null;
+  const badge = view.badge ?? (ext && SESSION_BADGE[ext.session]);
+  // When values alternate (or in the earnings slot), the separate Pre/After-Hours element is redundant.
+  const hideExtended = settings.alternateExtended || view.badge;
+
+  const lines = settings.lines
     .filter((line) => line.length)
-    .map((line) => line.map((element) => segment(element, symbol, q, settings)).filter(Boolean));
+    .map((line) => line
+      .filter((element) => !(element === 'extended' && hideExtended))
+      .map((element) => segment(element, symbol, q, settings, ext))
+      .filter(Boolean));
+
+  if (badge && lines.length) {
+    const badgeSegment = { id: 'badge', badge, color: settings.colors.badge };
+    const line = lines.find((segs) => segs.some((s) => s.id === 'name')) ?? lines[0];
+    const nameIndex = line.findIndex((s) => s.id === 'name');
+    line.splice(nameIndex + 1, 0, badgeSegment);
+  }
+  return lines;
 }
 
 function tickerDetails(symbol, q) {
