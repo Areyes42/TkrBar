@@ -8,10 +8,11 @@ A free, open source (MIT) ticker for stocks, indexes, currencies and crypto that
 - Build your own layout: drag Ticker Name, Price, Price Change, Percentage Change, Pre/After-Hours and a mini Chart onto up to 3 stacked lines
 - Double-click a ticker for an intraday chart, a custom short label (e.g. "S&P" for `^GSPC`), price alerts, and when to show it (always, hide in pre/after hours, or only in pre/after hours)
 - Optional: pause updates and dim tickers while their market is closed, and rotate through tickers a few at a time
-- Optional animations for price changes and rotation (slide, fade or flash), with a live preview
-- Steady layout (on by default): fixed-width digits and reserved space for every value, badge and rotating slot, so updates don't shift the menu bar
+- Optional animations, chosen separately for your tickers and the earnings slot: soft slide, fade, blur, roll digits (odometer), slide, flip, flash or glow, with a live preview
+- Steady layout (on by default): fixed-width digits, names on the left and values in reserved right-aligned slots, so updates don't shift the menu bar
 - Optional: alternate each ticker between its closing price and its pre-market / after-hours price (PRE / AH badge)
-- Optional: during US pre-market and after hours, cycle through the day's most-watched earnings reporters (ER badge; calendar from Nasdaq, ranked by Yahoo trending tickers and unusual volume)
+- Optional: during US pre-market and after hours, cycle through the day's 1–50 most-watched earnings reporters (ER badge; calendar from Nasdaq, ranked by Yahoo trending tickers and unusual volume)
+- US session timing follows the NYSE calendar, including holidays and 1 pm early closes
 - Custom colors (presets, hex, or the system color picker) for up/down price, price change, percentage change and symbol; optional bold font
 - Quotes refresh every 1–60 s (default 60 s), batched into one request per 20 tickers
 - Right-click the icon and pick a ticker to open it on Yahoo Finance
@@ -27,7 +28,17 @@ A free, open source (MIT) ticker for stocks, indexes, currencies and crypto that
 | Right-click the icon | Menu with full quote details | Same |
 
 The Windows tray can only show a tiny icon, not text, so the floating bar fills that role.
-It's also available on macOS from the gear menu (**Show Floating Ticker Bar**).
+It's also available on macOS from the gear menu (**Show Floating Ticker Bar**). Animations currently
+run in the macOS menu bar only.
+
+## Where the settings are
+
+| Setting | Where |
+|---|---|
+| Tickers, display lines, font, colors | Click the menu bar icon |
+| Chart, label, alerts, when to show a ticker | Double-click a ticker in the popover |
+| Animations, steady layout, refresh / rotation / alternation / earnings timing and count | **Motion & Timing…** at the bottom of the popover (also in the gear menu) |
+| Launch at login, floating bar, pause / dim when closed | Gear menu in the popover |
 
 ## Symbol examples
 
@@ -61,11 +72,13 @@ npm run dist:win   # .exe installer and portable .exe  (run on Windows)
 Output goes to `dist/`. Builds are unsigned; macOS will ask you to right-click → Open the
 first time, and Windows SmartScreen may warn until the app is code-signed.
 
-## Data source
+## Data sources
 
-Quotes, intraday charts and ticker search come from Yahoo Finance's public web endpoints. They're
-unofficial, may be delayed for some exchanges, and may change without notice. All the fetching code
-is in `src/quotes.js`, so you can swap in another provider there.
+- **Quotes, intraday charts, ticker search and trending tickers:** Yahoo Finance's public web endpoints.
+- **Earnings calendar:** Nasdaq's public earnings calendar.
+
+Both are unofficial, may be delayed for some exchanges, and may change without notice. The fetching code
+is in `src/quotes.js` and `src/earnings.js`, so you can swap in another provider there.
 
 ## License
 

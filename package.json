@@ -1,7 +1,7 @@
 {
   "name": "open-stock-ticker",
   "productName": "Open Stock Ticker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Free, open source stock/index/currency ticker for the macOS menu bar and Windows system tray.",
   "main": "src/main.js",
