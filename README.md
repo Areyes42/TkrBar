@@ -11,7 +11,7 @@ A free, open source (MIT) ticker for stocks, indexes, currencies and crypto that
 - Optional animations for price changes and rotation (slide, fade or flash), with a live preview
 - Steady layout (on by default): fixed-width digits and reserved space for every value, badge and rotating slot, so updates don't shift the menu bar
 - Optional: alternate each ticker between its closing price and its pre-market / after-hours price (PRE / AH badge)
-- Optional: during US pre-market and after hours, cycle through the day's biggest earnings reporters (ER badge; calendar from Nasdaq)
+- Optional: during US pre-market and after hours, cycle through the day's most-watched earnings reporters (ER badge; calendar from Nasdaq, ranked by Yahoo trending tickers and unusual volume)
 - Custom colors (presets, hex, or the system color picker) for up/down price, price change, percentage change and symbol; optional bold font
 - Quotes refresh every 1–60 s (default 60 s), batched into one request per 20 tickers
 - Right-click the icon and pick a ticker to open it on Yahoo Finance

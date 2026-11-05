@@ -13,7 +13,8 @@ const POPOVER_WIDTH = 480;
 const MENU_BAR_IMAGE_HEIGHT = 44;
 const POPOVER_IDLE_MS = 60_000;
 const PAUSED_POLL_MS = 5 * 60_000;
-const EARNINGS_TTL_MS = 3 * 3600_000;
+// Hourly, so the "most watched" ranking picks up the day's trending list and volume.
+const EARNINGS_TTL_MS = 3600_000;
 const EARNINGS_RETRY_MS = 10 * 60_000;
 
 let settings;

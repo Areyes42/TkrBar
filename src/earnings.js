@@ -1,4 +1,4 @@
-const { normalizeSymbol } = require('./quotes');
+const { normalizeSymbol, fetchTrending, fetchDailyBars, fetchDollarVolumes } = require('./quotes');
 
 // Nasdaq's public earnings calendar (no API key); it rejects requests without browser-like headers.
 const CALENDAR_URL = 'https://api.nasdaq.com/api/calendar/earnings';
@@ -9,6 +9,12 @@ const HEADERS = {
   Referer: 'https://www.nasdaq.com/',
 };
 const TIME_TO_SESSION = { 'time-pre-market': 'pre', 'time-after-hours': 'post' };
+// Scored per session: the largest and the most-traded reporters, plus any on the trending list.
+const CANDIDATES_BY_SIZE = 25;
+const CANDIDATES_BY_VOLUME = 25;
+// Skips micro-caps when looking for the most-traded reporters.
+const MIN_MARKET_CAP = 300e6;
+const FETCH_CONCURRENCY = 5;
 
 const easternFormat = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
@@ -95,7 +101,58 @@ function usExtendedSession(date = new Date()) {
   return session === 'pre' || session === 'post' ? session : null;
 }
 
-// Companies reporting on `date` (YYYY-MM-DD), split by session and sorted by market cap, largest first.
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]).catch(() => null);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+// Higher = more attention: being on Yahoo's trending list, trading well above normal volume,
+// and heavy dollar volume. Market cap only breaks ties.
+function attentionScore(entry, bars, trendRank) {
+  let score = 0;
+  if (trendRank.has(entry.symbol)) score += 3 + 2 * (1 - trendRank.get(entry.symbol) / trendRank.size);
+  if (bars?.length >= 6) {
+    const volumes = bars.map(([, v]) => v);
+    const base = volumes.slice(0, -2);
+    const average = base.reduce((a, b) => a + b, 0) / base.length;
+    // The last two sessions, so pre-market reporters (no volume yet today) still count yesterday's surge.
+    const relativeVolume = average ? Math.max(...volumes.slice(-2)) / average : 1;
+    score += 1.5 * Math.log2(1 + Math.min(relativeVolume, 6));
+    score += 0.6 * Math.log10(1 + (average * bars.at(-1)[0]) / 1e6);
+  }
+  return score + 0.2 * Math.log10(1 + entry.marketCap / 1e9);
+}
+
+// "Most watched" order for one session's reporters (which arrive sorted by market cap).
+async function rankByAttention(list, trending) {
+  const trendRank = new Map(trending.map((symbol, i) => [symbol, i]));
+  const sizable = list.filter((e) => e.marketCap >= MIN_MARKET_CAP);
+  const dollarVolumes = await fetchDollarVolumes(sizable.map((e) => e.symbol)).catch(() => new Map());
+  const mostTraded = [...sizable]
+    .sort((a, b) => (dollarVolumes.get(b.symbol) ?? 0) - (dollarVolumes.get(a.symbol) ?? 0))
+    .slice(0, CANDIDATES_BY_VOLUME);
+  const candidates = [...new Set([
+    ...list.slice(0, CANDIDATES_BY_SIZE),
+    ...mostTraded,
+    ...list.filter((e) => trendRank.has(e.symbol)),
+  ])];
+  const bars = await mapLimit(candidates, FETCH_CONCURRENCY, (e) => fetchDailyBars(e.symbol));
+  const scored = candidates
+    .map((e, i) => ({ ...e, score: attentionScore(e, bars[i], trendRank) }))
+    .sort((a, b) => b.score - a.score);
+  return [...scored, ...list.filter((e) => !candidates.includes(e))];
+}
+
+// Companies reporting on `date` (YYYY-MM-DD), split by session, most watched first
+// (falls back to largest market cap first if Yahoo's data is unavailable).
 async function fetchEarnings(date) {
   const res = await fetch(`${CALENDAR_URL}?date=${date}`, { headers: HEADERS, signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -114,6 +171,15 @@ async function fetchEarnings(date) {
     });
   }
   for (const list of Object.values(result)) list.sort((a, b) => b.marketCap - a.marketCap);
+
+  const trending = await fetchTrending().catch(() => []);
+  for (const session of Object.keys(result)) {
+    try {
+      result[session] = await rankByAttention(result[session], trending);
+    } catch {
+      // Keep market-cap order.
+    }
+  }
   return result;
 }
 

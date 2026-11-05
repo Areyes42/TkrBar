@@ -2,6 +2,7 @@
 const CHART_URL = 'https://query1.finance.yahoo.com/v8/finance/chart/';
 const SPARK_URL = 'https://query1.finance.yahoo.com/v7/finance/spark';
 const SEARCH_URL = 'https://query2.finance.yahoo.com/v1/finance/search';
+const TRENDING_URL = 'https://query1.finance.yahoo.com/v1/finance/trending/US?count=50';
 const SPARK_BATCH_SIZE = 20;
 const SYMBOL_RE = /^[A-Z0-9^][A-Z0-9.\-=^]{0,19}$/;
 const PRICED_IN_CURRENCY = new Set(['EQUITY', 'ETF', 'MUTUALFUND', 'CRYPTOCURRENCY']);
@@ -123,6 +124,38 @@ async function fetchQuotes(symbols) {
   return result;
 }
 
+// Symbols on Yahoo's US "trending tickers" list, most-watched first.
+async function fetchTrending() {
+  const json = await getJson(TRENDING_URL);
+  return (json?.finance?.result?.[0]?.quotes ?? []).map((q) => normalizeSymbol(q.symbol)).filter(Boolean);
+}
+
+// About a month of daily [close, volume] bars, oldest first.
+async function fetchDailyBars(symbol) {
+  const json = await getJson(`${CHART_URL}${encodeURIComponent(symbol)}?range=1mo&interval=1d`);
+  const result = json?.chart?.result?.[0];
+  const { close = [], volume = [] } = result?.indicators?.quote?.[0] ?? {};
+  return (result?.timestamp ?? [])
+    .map((_, i) => [close[i], volume[i]])
+    .filter(([c, v]) => Number.isFinite(c) && Number.isFinite(v));
+}
+
+// Today's dollar volume (price × shares traded) per symbol, 20 symbols per request.
+async function fetchDollarVolumes(symbols) {
+  const volumes = new Map();
+  for (let i = 0; i < symbols.length; i += SPARK_BATCH_SIZE) {
+    const batch = symbols.slice(i, i + SPARK_BATCH_SIZE);
+    const json = await getJson(`${SPARK_URL}?symbols=${batch.map(encodeURIComponent).join(',')}&range=1d&interval=1d`);
+    for (const r of json?.spark?.result ?? []) {
+      const meta = r.response?.[0]?.meta;
+      if (meta?.regularMarketPrice && meta.regularMarketVolume) {
+        volumes.set(r.symbol, meta.regularMarketPrice * meta.regularMarketVolume);
+      }
+    }
+  }
+  return volumes;
+}
+
 async function searchSymbols(query) {
   const json = await getJson(
     `${SEARCH_URL}?q=${encodeURIComponent(query)}&quotesCount=10&newsCount=0&listsCount=0`,
@@ -137,4 +170,4 @@ async function searchSymbols(query) {
     .filter((q) => q.symbol);
 }
 
-module.exports = { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState, extendedQuote };
+module.exports = { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState, extendedQuote, fetchTrending, fetchDailyBars, fetchDollarVolumes };
