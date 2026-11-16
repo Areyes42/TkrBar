@@ -19,6 +19,7 @@ function sparkline(q) {
 }
 
 const SESSION_BADGE = { pre: 'PRE', post: 'AH' };
+const STALE_COLOR = '#ff9f0a';
 
 // Segments are { id, text, color, value? }, { id, chart, base, color } or { id, badge, color }.
 // `ext` (an extendedQuote) swaps price/change/percent for their pre/after-hours values.
@@ -62,9 +63,15 @@ function segment(element, symbol, q, settings, ext) {
 // One entry per configured display line, each a list of segments.
 // view.extended: show pre/after-hours values (with an AH/PRE badge) when available.
 // view.badge: force a badge, e.g. 'ER' for the earnings slot.
+// view.earnings: add an ER badge (the company reports soon). view.stale: add a "!" badge.
 function tickerLines(symbol, q, settings, view = {}) {
   const ext = q && view.extended ? extendedQuote(q) : null;
-  const badge = view.badge ?? (ext && SESSION_BADGE[ext.session]);
+  const main = view.badge ?? (ext && SESSION_BADGE[ext.session]);
+  const badges = [
+    main && { id: 'badge', badge: main, color: settings.colors.badge },
+    view.earnings && main !== 'ER' && { id: 'badge-er', badge: 'ER', color: settings.colors.badge },
+    view.stale && { id: 'badge-stale', badge: '!', color: STALE_COLOR },
+  ].filter(Boolean);
   // When values alternate (or in the earnings slot), the separate Pre/After-Hours element is redundant.
   const hideExtended = settings.alternateExtended || view.badge;
 
@@ -75,18 +82,58 @@ function tickerLines(symbol, q, settings, view = {}) {
       .map((element) => segment(element, symbol, q, settings, ext))
       .filter(Boolean));
 
-  if (badge && lines.length) {
-    const badgeSegment = { id: 'badge', badge, color: settings.colors.badge };
+  if (badges.length && lines.length) {
     const line = lines.find((segs) => segs.some((s) => s.id === 'name')) ?? lines[0];
     const nameIndex = line.findIndex((s) => s.id === 'name');
-    line.splice(nameIndex + 1, 0, badgeSegment);
+    line.splice(nameIndex + 1, 0, ...badges);
   }
   return lines;
 }
 
-function tickerDetails(symbol, q) {
-  if (!q) return { symbol, name: '', priceText: '–', changeText: '', up: true, stateText: '', extendedText: '', chart: null };
+// "2d 6h", "2h 14m", "47m" or "<1m".
+function duration(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${minutes % 60}m`;
+  return minutes ? `${minutes}m` : '<1m';
+}
+
+const STATUS_LABEL = { pre: 'Pre', regular: 'Open', post: 'AH', closed: 'Closed' };
+const COUNTDOWN_LABEL = { pre: 'Opens', regular: 'Closes', post: 'AH ends', closed: 'Opens' };
+
+// Lines for the US market status column. `session` is the current session and `target` the time of
+// the next open (pre-market / closed) or close (regular / after hours).
+function marketStatusLines({ session, target }, settings, now = Date.now()) {
+  const { colors } = settings;
+  const dotColor = session === 'regular' ? colors.pricePos : session === 'closed' ? colors.symbol : colors.badge;
+  const dot = { id: 'name', text: '●', color: dotColor };
+  if (settings.marketStatus === 'dot') return [[dot]];
+  const label = { id: 'status', text: STATUS_LABEL[session], color: colors.symbol, label: true };
+  const countdown = target && { id: 'countdown', text: `${COUNTDOWN_LABEL[session]} ${duration(target - now)}`, color: colors.symbol };
+  const lineCount = settings.lines.filter((line) => line.length).length;
+  if (!countdown) return [[dot, label]];
+  return lineCount > 1 ? [[dot, label], [countdown]] : [[dot, countdown]];
+}
+
+// "Earnings today before the open", "Earnings Mon, Nov 17 after the close", ...
+function earningsText(info, today) {
+  if (!info) return '';
+  const when = info.date === today
+    ? 'today'
+    : new Date(`${info.date}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });
+  const time = { pre: ' before the open', post: ' after the close' }[info.session] ?? '';
+  return `Earnings ${when}${time}`;
+}
+
+const clockTime = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+// extra: { earnings: earningsText string, stale: boolean }
+function tickerDetails(symbol, q, extra = {}) {
+  if (!q) return { symbol, name: '', priceText: '–', changeText: '', up: true, stateText: '', extendedText: '', noteText: extra.earnings ?? '', chart: null };
   const ext = extendedQuote(q);
+  const notes = [extra.stale && `Not updating since ${clockTime(q.fetchedAt)}`, extra.earnings].filter(Boolean);
   return {
     symbol,
     name: q.name,
@@ -97,13 +144,17 @@ function tickerDetails(symbol, q) {
     extendedText: ext
       ? `${SESSION_LONG[ext.session]}: ${money(q, ext.price)} ${signed(ext.change, q.decimals)} (${signed(ext.changePercent, 2)}%)`
       : '',
+    noteText: notes.join(' · '),
     chart: { points: q.points, period: q.period, previousClose: q.previousClose, decimals: q.decimals },
   };
 }
 
-function formatMenuLine(symbol, q) {
-  if (!q) return `${symbol}   unavailable`;
-  return `${symbol}   ${money(q, q.price)}   ${signed(q.change, q.decimals)} (${signed(q.changePercent, 2)}%)   ${q.name}`;
+// extra: { earnings: earningsText string, stale: boolean }
+function formatMenuLine(symbol, q, extra = {}) {
+  const notes = [extra.stale && q && `⚠ as of ${clockTime(q.fetchedAt)}`, extra.earnings].filter(Boolean);
+  const suffix = notes.length ? `   (${notes.join(', ')})` : '';
+  if (!q) return `${symbol}   unavailable${suffix}`;
+  return `${symbol}   ${money(q, q.price)}   ${signed(q.change, q.decimals)} (${signed(q.changePercent, 2)}%)   ${q.name}${suffix}`;
 }
 
-module.exports = { tickerLines, tickerDetails, formatMenuLine, money, signed };
+module.exports = { tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, duration, clockTime, money, signed };

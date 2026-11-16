@@ -499,6 +499,7 @@ async function refreshSheet() {
   $('#sheet-change').style.color = d.up ? draft.colors.changePos : draft.colors.changeNeg;
   $('#sheet-state').textContent = d.stateText;
   $('#sheet-extended').textContent = d.extendedText;
+  $('#sheet-note').textContent = d.noteText;
   drawChart();
 }
 
@@ -732,6 +733,7 @@ function renderSliders() {
     input.nextElementSibling.textContent = `${draft[key]}${unit}`;
     input.closest('.slider-row').classList.toggle('disabled', !!disabled[key]);
   }
+  $('#refresh-battery-hint').hidden = draft.refreshSeconds >= 10;
 }
 
 function renderOptions() {

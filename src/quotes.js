@@ -100,30 +100,62 @@ function extendedQuote(q, now = nowSeconds()) {
   return { session, price, change, changePercent: q.price ? (change / q.price) * 100 : 0 };
 }
 
+// Full: today's 5-minute bars including pre/post-market. Light: the latest quote only, about a
+// third of the size, used between full fetches.
 const QUERY = 'range=1d&interval=5m&includePrePost=true';
+const LIGHT_QUERY = 'range=1d&interval=1d';
+// How long intraday bars are reused (and topped up from light quotes) before a full fetch.
+const BARS_TTL_MS = 5 * 60_000;
+const BAR_SECONDS = 300;
+
+// Full fetches are needed for new symbols, every BARS_TTL_MS for the chart, and during pre-market /
+// after hours, where the extended-hours price comes from the latest bar.
+function needsBars(q, now = Date.now()) {
+  if (!q?.barsAt || now - q.barsAt >= BARS_TTL_MS) return true;
+  const state = marketState(q, now / 1000);
+  return state === 'pre' || state === 'post';
+}
+
+// Applies a light quote to a cached full one, extending the intraday chart with the new price.
+function mergeLight(prev, light) {
+  // A new trading day: drop yesterday's bars and fetch fresh ones on the next refresh.
+  if (prev?.period?.regular?.start !== light.period?.regular?.start) return { ...light, points: [], barsAt: 0 };
+  const points = [...prev.points];
+  const t = light.marketTime;
+  const last = points.at(-1);
+  if (t && (!last || t > last[0])) {
+    // Yahoo's latest bar is stamped with the last trade time; keep that shape within a 5-minute bar.
+    if (last && Math.floor(last[0] / BAR_SECONDS) === Math.floor(t / BAR_SECONDS)) points.pop();
+    points.push([t, light.price]);
+  }
+  return { ...light, points, barsAt: prev.barsAt };
+}
 
 async function fetchQuote(symbol) {
   const json = await getJson(`${CHART_URL}${encodeURIComponent(symbol)}?${QUERY}`);
   const quote = parseResult(symbol, json?.chart?.result?.[0]);
   if (!quote) throw new Error(`No data for ${symbol}`);
-  return quote;
+  return { ...quote, barsAt: quote.fetchedAt };
 }
 
 // One request for up to 20 symbols.
-async function fetchSparkBatch(symbols) {
-  const json = await getJson(`${SPARK_URL}?symbols=${symbols.map(encodeURIComponent).join(',')}&${QUERY}`);
+async function fetchSparkBatch(symbols, light = false) {
+  const query = light ? LIGHT_QUERY : QUERY;
+  const json = await getJson(`${SPARK_URL}?symbols=${symbols.map(encodeURIComponent).join(',')}&${query}`);
   const bySymbol = Object.fromEntries((json?.spark?.result ?? []).map((r) => [r.symbol, r.response?.[0]]));
-  return symbols.map((symbol) => parseResult(symbol, bySymbol[symbol]));
+  return symbols.map((symbol) => {
+    const quote = parseResult(symbol, bySymbol[symbol]);
+    return quote && { ...quote, barsAt: light ? 0 : quote.fetchedAt };
+  });
 }
 
-// Returns { [symbol]: quote | null }; a failed symbol never fails the whole batch.
-async function fetchQuotes(symbols) {
+async function fetchBatches(symbols, light) {
   const result = {};
   for (let i = 0; i < symbols.length; i += SPARK_BATCH_SIZE) {
     const batch = symbols.slice(i, i + SPARK_BATCH_SIZE);
     let quotes;
     try {
-      quotes = await fetchSparkBatch(batch);
+      quotes = await fetchSparkBatch(batch, light);
     } catch {
       // Fall back to one request per symbol if the batch endpoint is unavailable.
       const settled = await Promise.allSettled(batch.map(fetchQuote));
@@ -134,36 +166,50 @@ async function fetchQuotes(symbols) {
   return result;
 }
 
+// Returns { [symbol]: quote | null }; a failed symbol never fails the whole batch.
+// With `cached` quotes, symbols whose intraday bars are still fresh get a light update instead.
+async function fetchQuotes(symbols, cached = {}) {
+  const now = Date.now();
+  const full = symbols.filter((s) => needsBars(cached[s], now));
+  const light = symbols.filter((s) => !full.includes(s));
+  const [fullResults, lightResults] = await Promise.all([fetchBatches(full, false), fetchBatches(light, true)]);
+  for (const [symbol, q] of Object.entries(lightResults)) {
+    // Results from the per-symbol fallback already carry full bars.
+    if (q && !q.barsAt) lightResults[symbol] = mergeLight(cached[symbol], q);
+  }
+  return Object.fromEntries(symbols.map((s) => [s, fullResults[s] ?? lightResults[s] ?? null]));
+}
+
 // Symbols on Yahoo's US "trending tickers" list, most-watched first.
 async function fetchTrending() {
   const json = await getJson(TRENDING_URL);
   return (json?.finance?.result?.[0]?.quotes ?? []).map((q) => normalizeSymbol(q.symbol)).filter(Boolean);
 }
 
-// About a month of daily [close, volume] bars, oldest first.
+// About a month of daily [unixSeconds, close, volume] bars, oldest first.
 async function fetchDailyBars(symbol) {
   const json = await getJson(`${CHART_URL}${encodeURIComponent(symbol)}?range=1mo&interval=1d`);
   const result = json?.chart?.result?.[0];
   const { close = [], volume = [] } = result?.indicators?.quote?.[0] ?? {};
   return (result?.timestamp ?? [])
-    .map((_, i) => [close[i], volume[i]])
-    .filter(([c, v]) => Number.isFinite(c) && Number.isFinite(v));
+    .map((t, i) => [t, close[i], volume[i]])
+    .filter(([, c, v]) => Number.isFinite(c) && Number.isFinite(v));
 }
 
-// Today's dollar volume (price × shares traded) per symbol, 20 symbols per request.
-async function fetchDollarVolumes(symbols) {
-  const volumes = new Map();
+// Today's { price, volume, time } per symbol from light quotes, 20 symbols per request.
+async function fetchDayStats(symbols) {
+  const stats = new Map();
   for (let i = 0; i < symbols.length; i += SPARK_BATCH_SIZE) {
     const batch = symbols.slice(i, i + SPARK_BATCH_SIZE);
-    const json = await getJson(`${SPARK_URL}?symbols=${batch.map(encodeURIComponent).join(',')}&range=1d&interval=1d`);
+    const json = await getJson(`${SPARK_URL}?symbols=${batch.map(encodeURIComponent).join(',')}&${LIGHT_QUERY}`);
     for (const r of json?.spark?.result ?? []) {
       const meta = r.response?.[0]?.meta;
       if (meta?.regularMarketPrice && meta.regularMarketVolume) {
-        volumes.set(r.symbol, meta.regularMarketPrice * meta.regularMarketVolume);
+        stats.set(r.symbol, { price: meta.regularMarketPrice, volume: meta.regularMarketVolume, time: meta.regularMarketTime ?? 0 });
       }
     }
   }
-  return volumes;
+  return stats;
 }
 
 async function searchSymbols(query) {
@@ -180,4 +226,17 @@ async function searchSymbols(query) {
     .filter((q) => q.symbol);
 }
 
-module.exports = { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState, extendedQuote, fetchTrending, fetchDailyBars, fetchDollarVolumes };
+module.exports = {
+  normalizeSymbol,
+  fetchQuote,
+  fetchQuotes,
+  searchSymbols,
+  marketState,
+  extendedQuote,
+  fetchTrending,
+  fetchDailyBars,
+  fetchDayStats,
+  parseResult,
+  needsBars,
+  mergeLight,
+};

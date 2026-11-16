@@ -236,6 +236,8 @@ h1 {
   font-size: 12px;
 }
 
+#sheet-note { min-height: 0; }
+
 .chart {
   display: block;
   width: 100%;
