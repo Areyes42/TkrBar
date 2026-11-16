@@ -1,3 +1,4 @@
+const { net } = require('electron');
 const { normalizeSymbol, fetchTrending, fetchDailyBars, fetchDollarVolumes } = require('./quotes');
 
 // Nasdaq's public earnings calendar (no API key); it rejects requests without browser-like headers.
@@ -154,7 +155,11 @@ async function rankByAttention(list, trending) {
 // Companies reporting on `date` (YYYY-MM-DD), split by session, most watched first
 // (falls back to largest market cap first if Yahoo's data is unavailable).
 async function fetchEarnings(date) {
-  const res = await fetch(`${CALENDAR_URL}?date=${date}`, { headers: HEADERS, signal: AbortSignal.timeout(15_000) });
+  const res = await net.fetch(`${CALENDAR_URL}?date=${date}`, {
+    cache: 'no-store',
+    headers: HEADERS,
+    signal: AbortSignal.timeout(15_000),
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const rows = (await res.json())?.data?.rows ?? [];
 

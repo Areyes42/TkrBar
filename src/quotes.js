@@ -1,3 +1,7 @@
+// Electron's net.fetch uses Chromium's network stack, so it honors system proxy/PAC settings and OS
+// certificate stores (needed behind corporate proxies like Zscaler); Node's global fetch does not.
+const { net } = require('electron');
+
 // Unofficial Yahoo Finance endpoints (no API key). US stocks are near real-time; many other exchanges are delayed 15-20 min.
 const CHART_URL = 'https://query1.finance.yahoo.com/v8/finance/chart/';
 const SPARK_URL = 'https://query1.finance.yahoo.com/v7/finance/spark';
@@ -23,8 +27,14 @@ function normalizeSymbol(input) {
   return SYMBOL_RE.test(symbol) ? symbol : null;
 }
 
+// Yahoo responses carry max-age=300, and its edge (or a proxy in between) can replay a cached copy
+// to Chromium's network stack for minutes. Skipping the local cache and making each URL unique keeps
+// quotes live.
 async function getJson(url) {
-  const res = await fetch(url, {
+  const fresh = new URL(url);
+  fresh.searchParams.set('_', Date.now());
+  const res = await net.fetch(fresh.href, {
+    cache: 'no-store',
     headers: { 'User-Agent': 'Mozilla/5.0' },
     signal: AbortSignal.timeout(10_000),
   });
