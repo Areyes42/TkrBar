@@ -27,8 +27,14 @@ function normalizeSymbol(input) {
   return SYMBOL_RE.test(symbol) ? symbol : null;
 }
 
+// Yahoo responses carry max-age=300, and its edge (or a proxy in between) can replay a cached copy
+// to Chromium's network stack for minutes. Skipping the local cache and making each URL unique keeps
+// quotes live.
 async function getJson(url) {
-  const res = await net.fetch(url, {
+  const fresh = new URL(url);
+  fresh.searchParams.set('_', Date.now());
+  const res = await net.fetch(fresh.href, {
+    cache: 'no-store',
     headers: { 'User-Agent': 'Mozilla/5.0' },
     signal: AbortSignal.timeout(10_000),
   });
