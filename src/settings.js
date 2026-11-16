@@ -15,6 +15,17 @@ const SHOW_OPTIONS = ['regular', 'extended'];
 const EARNINGS_COUNT = { min: 1, max: 50 };
 const MAX_LABEL_LENGTH = 16;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const MARKET_STATUS = ['off', 'dot', 'countdown'];
+// Global shortcuts offered in the gear menu (Electron accelerators), per platform.
+const SHORTCUTS = process.platform === 'darwin'
+  ? ['Control+Alt+Command+T', 'Control+Alt+Command+S', 'Alt+Command+T', 'Control+Alt+T']
+  : ['Control+Alt+Shift+T', 'Control+Alt+Shift+S', 'Control+Alt+T', 'Alt+Shift+T'];
+const BOOLEAN_KEYS = [
+  'pauseWhenClosed', 'dimWhenClosed', 'alertsEnabled', 'showStrip', 'alternateExtended', 'earningsMovers',
+  'fixedLayout', 'staleWarning', 'earningsBadges', 'batterySaver',
+];
+// Machine-specific settings that aren't exported.
+const LOCAL_KEYS = ['stripPosition', 'shortcut'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const ELEMENT_LABELS = {
@@ -64,6 +75,16 @@ const defaults = () => ({
   earningsSeconds: 3,
   pauseWhenClosed: false,
   dimWhenClosed: false,
+  // Dim tickers and flag them with "!" when their quotes stop updating.
+  staleWarning: true,
+  // "ER" badge on your tickers that report earnings today or on the next trading day.
+  earningsBadges: true,
+  // US market open/closed dot (and optional countdown to the next change) at the start of the bar.
+  marketStatus: 'off',
+  // On battery, refresh no more often than every BATTERY_REFRESH_SECONDS.
+  batterySaver: true,
+  // Electron accelerator that toggles the popover, or '' for none.
+  shortcut: '',
   alertsEnabled: false,
   rotateCount: 0,
   rotateSeconds: 5,
@@ -102,7 +123,7 @@ function sanitize(raw = {}) {
   for (const key of TIMING_KEYS) {
     if (Number.isInteger(raw[key])) s[key] = Math.min(SECONDS.max, Math.max(SECONDS.min, raw[key]));
   }
-  for (const key of ['pauseWhenClosed', 'dimWhenClosed', 'alertsEnabled', 'showStrip', 'alternateExtended', 'earningsMovers', 'fixedLayout']) {
+  for (const key of BOOLEAN_KEYS) {
     if (typeof raw[key] === 'boolean') s[key] = raw[key];
   }
   if (ANIMATIONS.includes(raw.animation)) s.animation = raw.animation;
@@ -111,6 +132,8 @@ function sanitize(raw = {}) {
     s.earningsCount = Math.min(EARNINGS_COUNT.max, Math.max(EARNINGS_COUNT.min, raw.earningsCount));
   }
   if (ROTATE_COUNTS.includes(raw.rotateCount)) s.rotateCount = raw.rotateCount;
+  if (MARKET_STATUS.includes(raw.marketStatus)) s.marketStatus = raw.marketStatus;
+  if (SHORTCUTS.includes(raw.shortcut)) s.shortcut = raw.shortcut;
   if (raw.tickerOptions && typeof raw.tickerOptions === 'object') {
     for (const [key, o] of Object.entries(raw.tickerOptions)) {
       const symbol = normalizeSymbol(key);
@@ -146,10 +169,41 @@ function save(settings) {
   fs.writeFileSync(filePath(), JSON.stringify(settings, null, 2));
 }
 
+const EXPORT_FORMAT = 'open-stock-ticker-settings';
+const MAX_IMPORT_BYTES = 1_000_000;
+
+// Settings as a portable JSON document (without machine-specific window positions or shortcuts).
+function exportJson(settings) {
+  const portable = Object.fromEntries(Object.entries(settings).filter(([key]) => !LOCAL_KEYS.includes(key)));
+  return JSON.stringify({ format: EXPORT_FORMAT, version: 1, settings: portable }, null, 2);
+}
+
+// Parses an exported document into a complete settings object, keeping `current`'s local settings.
+// Throws with a user-facing message if the text isn't a settings export.
+function importJson(text, current) {
+  if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) throw new Error('The file is too large to be a settings export.');
+  let doc;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    throw new Error('The file is not valid JSON.');
+  }
+  if (doc?.format !== EXPORT_FORMAT || !doc.settings || typeof doc.settings !== 'object') {
+    throw new Error('The file is not an Open Stock Ticker settings export.');
+  }
+  const local = Object.fromEntries(LOCAL_KEYS.map((key) => [key, current?.[key]]));
+  return sanitize({ ...doc.settings, ...local });
+}
+
 module.exports = {
   load,
   save,
   sanitize,
+  defaults,
+  exportJson,
+  importJson,
+  MARKET_STATUS,
+  SHORTCUTS,
   MAX_TICKERS,
   MAX_LABEL_LENGTH,
   SECONDS,

@@ -1,9 +1,16 @@
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, screen, powerMonitor, nativeImage } = require('electron');
+const {
+  app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, screen, powerMonitor, nativeImage, globalShortcut, dialog,
+} = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 const store = require('./settings');
-const { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState } = require('./quotes');
-const { tickerLines, tickerDetails, formatMenuLine, money, signed } = require('./format');
-const { easternClock, usSession, usExtendedSession, fetchEarnings } = require('./earnings');
+const { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState, extendedQuote } = require('./quotes');
+const {
+  tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, clockTime, money, signed,
+} = require('./format');
+const {
+  easternClock, usSession, usExtendedSession, nextTradingDate, nextUsSessionChange, fetchCalendar, rankEarnings,
+} = require('./earnings');
 const { createTrayIcon } = require('./icon');
 
 const isMac = process.platform === 'darwin';
@@ -16,6 +23,14 @@ const PAUSED_POLL_MS = 5 * 60_000;
 // Hourly, so the "most watched" ranking picks up the day's trending list and volume.
 const EARNINGS_TTL_MS = 3600_000;
 const EARNINGS_RETRY_MS = 10 * 60_000;
+// The ranking is only needed while the earnings slot shows (pre-market and after hours), so it
+// starts this long before those sessions instead of running all day.
+const EARNINGS_LEAD_MS = 30 * 60_000;
+const CALENDAR_TTL_MS = 6 * 3600_000;
+const BATTERY_REFRESH_SECONDS = 15;
+// A ticker is flagged as stale after this many failed fetches in a row, once its data is this old.
+const STALE_FAILURES = 2;
+const STALE_AGE_MS = 60_000;
 
 let settings;
 let tray = null;
@@ -32,15 +47,24 @@ let refreshTimer = null;
 let refreshing = false;
 let refreshQueued = false;
 let failedRefreshes = 0;
-let rotateTimer = null;
 let rotationPage = 0;
 // Odd phases show pre/after-hours values when alternation is on.
-let alternateTimer = null;
 let alternatePhase = 0;
-let earningsTimer = null;
 let earningsIndex = 0;
 let earnings = { date: null, fetchedAt: 0, pre: [], post: [] };
 let earningsRetryAt = 0;
+let earningsLoading = false;
+// { [YYYY-MM-DD]: { fetchedAt, entries, bySymbol } } from Nasdaq's earnings calendar.
+const calendars = new Map();
+// Rotation, alternation and earnings-slot timers, and the period each is running at.
+const cycleTimers = {};
+const cyclePeriods = {};
+let statusTimer = null;
+let sessionChangeCache = null;
+let onBattery = false;
+let locked = false;
+// Consecutive failed fetches per symbol.
+const failCounts = new Map();
 let previewing = false;
 const previewTimers = [];
 const quotes = {};
@@ -79,11 +103,36 @@ function init() {
   registerIpc();
   if (isMac) createTrayRenderer();
   if (settings.showStrip) createStripWindow();
+  applyShortcut();
   render('none');
   refresh(true);
-  scheduleTimers();
+  syncTimers();
   watchSession();
+  watchPower();
+}
+
+app.on('will-quit', () => globalShortcut.unregisterAll());
+
+function watchPower() {
+  onBattery = powerMonitor.isOnBatteryPower();
+  const setBattery = (value) => {
+    onBattery = value;
+    if (!refreshing) scheduleNextRefresh();
+  };
+  powerMonitor.on('on-battery', () => setBattery(true));
+  powerMonitor.on('on-ac', () => setBattery(false));
   powerMonitor.on('resume', () => refresh(true));
+  // Nobody can see the menu bar while the screen is locked, so stop refreshing and animating.
+  powerMonitor.on('lock-screen', () => {
+    locked = true;
+    clearTimeout(refreshTimer);
+    syncTimers();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    locked = false;
+    syncTimers();
+    refresh(true);
+  });
 }
 
 // Switches "Show" visibility and the earnings slot within ~30 s of the US session changing,
@@ -101,6 +150,7 @@ function watchSession() {
 // Pass force=true to fetch every ticker, even ones paused because their market is closed.
 // Only one refresh runs at a time, so short intervals can't pile up overlapping requests.
 async function refresh(force = false) {
+  if (locked) return;
   if (refreshing) {
     refreshQueued ||= force === true;
     return;
@@ -129,35 +179,123 @@ async function fetchAndRender(force) {
     : settings.tickers;
   const symbols = [...new Set([...userSymbols, ...earningsSymbols()])];
 
-  const fresh = symbols.length ? await fetchQuotes(symbols) : {};
+  const fresh = symbols.length ? await fetchQuotes(symbols, quotes) : {};
   const results = Object.values(fresh);
   failedRefreshes = results.length && results.every((q) => !q) ? failedRefreshes + 1 : 0;
   for (const [symbol, quote] of Object.entries(fresh)) {
-    if (quote) quotes[symbol] = quote;
+    if (quote) {
+      quotes[symbol] = quote;
+      failCounts.delete(symbol);
+    } else {
+      failCounts.set(symbol, (failCounts.get(symbol) ?? 0) + 1);
+    }
   }
   checkAlerts();
   render('update');
-  // Back off when offline or rate-limited: 2x, 4x, ... capped at 5 minutes.
-  const base = settings.refreshSeconds * 1000;
-  const delay = Math.min(base * 2 ** failedRefreshes, Math.max(base, 300_000));
+  syncTimers();
+  scheduleNextRefresh();
+}
+
+// The refresh interval, stretched while on battery power when "Slow Down on Battery" is on.
+function refreshIntervalMs() {
+  const seconds = settings.batterySaver && onBattery
+    ? Math.max(settings.refreshSeconds, BATTERY_REFRESH_SECONDS)
+    : settings.refreshSeconds;
+  return seconds * 1000;
+}
+
+function scheduleNextRefresh() {
   clearTimeout(refreshTimer);
+  if (locked) return;
+  // Back off when offline or rate-limited: 2x, 4x, ... capped at 5 minutes.
+  const base = refreshIntervalMs();
+  const delay = Math.min(base * 2 ** failedRefreshes, Math.max(base, 300_000));
   refreshTimer = setTimeout(refresh, delay);
 }
 
-// Loads today's earnings calendar (at most every few hours) when the earnings slot is enabled.
+// True when a ticker's quotes have stopped updating (it keeps failing and its data is getting old).
+function isStale(symbol) {
+  const q = quotes[symbol];
+  return settings.staleWarning && !!q && (failCounts.get(symbol) ?? 0) >= STALE_FAILURES
+    && Date.now() - q.fetchedAt >= STALE_AGE_MS;
+}
+
+// The next US session change, recomputed only once it has passed.
+function sessionChange(now = new Date()) {
+  const c = sessionChangeCache;
+  if (!c || !c.at || now >= c.at || now < c.from) sessionChangeCache = { ...nextUsSessionChange(now), from: now };
+  return sessionChangeCache;
+}
+
+// { session, target }: the current US session and the next open (from pre-market or closed) or close.
+function marketStatus(now = new Date()) {
+  const c = sessionChange(now);
+  if (c.session === 'closed' && c.next === 'pre' && c.at) {
+    c.openAt ??= nextUsSessionChange(c.at).at;
+    return { session: c.session, target: c.openAt };
+  }
+  return { session: c.session, target: c.at };
+}
+
+// The ranked earnings slot is needed during pre-market and after hours, or shortly before them.
+function earningsSlotSoon(now = new Date()) {
+  if (!settings.earningsMovers) return false;
+  if (usExtendedSession(now)) return true;
+  const { next, at } = sessionChange(now);
+  return (next === 'pre' || next === 'post') && !!at && at - now <= EARNINGS_LEAD_MS;
+}
+
+// Loads the earnings calendars needed for ER badges (today and the next trading day) and, around
+// pre-market and after hours, ranks today's reporters for the earnings slot (at most hourly).
 async function refreshEarnings() {
-  if (!settings.earningsMovers || Date.now() < earningsRetryAt) return;
-  const { date } = easternClock();
-  if (earnings.date === date && Date.now() - earnings.fetchedAt < EARNINGS_TTL_MS) return;
-  earningsRetryAt = Date.now() + EARNINGS_RETRY_MS;
+  const now = Date.now();
+  if (earningsLoading || now < earningsRetryAt) return;
+  const today = easternClock().date;
+  const slot = earningsSlotSoon();
+  const dates = new Set();
+  if (settings.earningsBadges && settings.tickers.length) dates.add(today).add(nextTradingDate(today));
+  if (slot) dates.add(today);
+  const needsRank = slot && (earnings.date !== today || now - earnings.fetchedAt >= EARNINGS_TTL_MS);
+  const stale = [...dates].filter((date) => !calendars.has(date) || now - calendars.get(date).fetchedAt >= CALENDAR_TTL_MS);
+  if (!stale.length && !needsRank) return;
+
+  earningsLoading = true;
   try {
-    earnings = { date, fetchedAt: Date.now(), ...(await fetchEarnings(date)) };
+    for (const date of stale) {
+      const entries = await fetchCalendar(date);
+      calendars.set(date, { fetchedAt: Date.now(), entries, bySymbol: new Map(entries.map((e) => [e.symbol, e])) });
+    }
+    for (const date of calendars.keys()) {
+      if (date < today) calendars.delete(date);
+    }
+    if (stale.length) render('update');
+    if (needsRank) {
+      earnings = { date: today, fetchedAt: Date.now(), ...(await rankEarnings(calendars.get(today).entries, today)) };
+      if (earningsSymbols().length) refresh();
+    }
     earningsRetryAt = 0;
-    if (earningsSymbols().length) refresh();
   } catch {
-    // Try again after EARNINGS_RETRY_MS.
+    earningsRetryAt = Date.now() + EARNINGS_RETRY_MS;
+  } finally {
+    earningsLoading = false;
   }
 }
+
+// { date, session } when one of your tickers reports today or on the next trading day.
+function earningsFor(symbol) {
+  if (!settings.earningsBadges) return null;
+  const today = easternClock().date;
+  for (const date of [today, nextTradingDate(today)]) {
+    const entry = calendars.get(date)?.bySymbol.get(symbol);
+    if (entry) return { date, session: entry.session };
+  }
+  return null;
+}
+
+const tickerExtra = (symbol) => ({
+  stale: isStale(symbol),
+  earnings: earningsText(earningsFor(symbol), easternClock().date),
+});
 
 // Biggest companies reporting in the current US pre-market or after-hours session.
 function earningsSymbols() {
@@ -232,14 +370,16 @@ function displayItems(source = quotes) {
   const extended = settings.alternateExtended && alternatePhase % 2 === 1;
   const items = sessionTickers().map((symbol) => {
     const q = source[symbol];
+    const stale = isStale(symbol);
+    const flags = { stale, earnings: !!earningsFor(symbol) };
     return {
       key: symbol,
       symbol,
       name: q?.name ?? '',
-      lines: tickerLines(symbol, q, settings, { extended }),
+      lines: tickerLines(symbol, q, settings, { ...flags, extended }),
       // The other half of the close / after-hours alternation.
-      other: settings.alternateExtended ? tickerLines(symbol, q, settings, { extended: !extended }) : null,
-      dim: settings.dimWhenClosed && !!q && marketState(q) === 'closed',
+      other: settings.alternateExtended ? tickerLines(symbol, q, settings, { ...flags, extended: !extended }) : null,
+      dim: stale || (settings.dimWhenClosed && !!q && marketState(q) === 'closed'),
     };
   });
   const shown = visibleItems(items);
@@ -254,7 +394,10 @@ function displayItems(source = quotes) {
     })
     : shown;
   const earningsItem = earningsSlot(source);
-  return earningsItem ? [...slotted, earningsItem] : slotted;
+  const statusItem = settings.marketStatus === 'off'
+    ? null
+    : { key: 'status', symbol: '', name: 'US market', dim: false, lines: marketStatusLines(marketStatus(), settings) };
+  return [statusItem, ...slotted, earningsItem].filter(Boolean);
 }
 
 function earningsSlot(source) {
@@ -280,26 +423,66 @@ function visibleItems(items) {
   return items.slice(page * n, page * n + n);
 }
 
-function every(seconds, tick) {
-  return setInterval(() => {
-    tick();
-    render('cycle');
-  }, seconds * 1000);
+const CYCLE_TICKS = {
+  rotate: () => { rotationPage++; },
+  alternate: () => { alternatePhase++; },
+  earnings: () => { earningsIndex++; },
+};
+
+// Runs each cycling timer only while it would change what's shown: rotation with more tickers than
+// fit on a page, alternation while some ticker has a pre/after-hours price, and the earnings slot
+// with more than one company. Timers that keep running keep their phase.
+function syncTimers({ restart = false } = {}) {
+  const wanted = locked ? {} : {
+    rotate: settings.rotateCount && sessionTickers().length > settings.rotateCount ? settings.rotateSeconds : 0,
+    alternate: settings.alternateExtended && settings.tickers.some((s) => quotes[s] && extendedQuote(quotes[s]))
+      ? settings.alternateSeconds : 0,
+    earnings: earningsSymbols().filter((s) => quotes[s]).length > 1 ? settings.earningsSeconds : 0,
+  };
+  for (const name of Object.keys(CYCLE_TICKS)) {
+    const seconds = wanted[name] || 0;
+    if (!restart && (cyclePeriods[name] ?? 0) === seconds) continue;
+    clearInterval(cycleTimers[name]);
+    cyclePeriods[name] = seconds;
+    cycleTimers[name] = seconds
+      ? setInterval(() => {
+        CYCLE_TICKS[name]();
+        render('cycle');
+      }, seconds * 1000)
+      : null;
+    if (!seconds && name === 'alternate') alternatePhase = 0;
+  }
+  syncStatusTimer();
 }
 
-function scheduleTimers() {
-  [rotateTimer, alternateTimer, earningsTimer].forEach(clearInterval);
-  rotateTimer = settings.rotateCount ? every(settings.rotateSeconds, () => { rotationPage++; }) : null;
-  alternateTimer = settings.alternateExtended ? every(settings.alternateSeconds, () => { alternatePhase++; }) : null;
-  earningsTimer = settings.earningsMovers ? every(settings.earningsSeconds, () => { earningsIndex++; }) : null;
+// Updates the market status countdown on each minute boundary.
+function syncStatusTimer() {
+  const wanted = !locked && settings.marketStatus === 'countdown';
+  if (wanted && !statusTimer) {
+    const tick = () => {
+      statusTimer = setTimeout(() => {
+        render('cycle');
+        tick();
+      }, 60_000 - (Date.now() % 60_000) + 50);
+    };
+    tick();
+  } else if (!wanted && statusTimer) {
+    clearTimeout(statusTimer);
+    statusTimer = null;
+  }
 }
 
 // transition: 'update' (new prices), 'cycle' (rotation / alternation) or 'none' (settings changed).
 function render(transition = 'update') {
   const shown = displayItems();
   if (isMac && !previewing) renderTrayImage(shown, transition);
-  const tooltip = settings.tickers.map((s) => formatMenuLine(s, quotes[s])).join('\n') || 'Open Stock Ticker';
-  tray.setToolTip(tooltip.slice(0, 127));
+  const lines = settings.tickers.map((s) => formatMenuLine(s, quotes[s]));
+  const stale = settings.tickers.filter(isStale);
+  if (stale.length) {
+    const since = Math.min(...stale.map((s) => quotes[s].fetchedAt));
+    lines.unshift(`⚠ Quotes not updating since ${clockTime(since)}`);
+  }
+  tray.setToolTip((lines.join('\n') || 'Open Stock Ticker').slice(0, 127));
 
   if (stripWindow && !stripWindow.isDestroyed()) stripWindow.webContents.send('quotes', stripItems(shown));
   if (popover?.isVisible()) popover.webContents.send('quotes', quoteItems());
@@ -317,7 +500,7 @@ function renderTrayImage(items, transition, styles = { tickers: settings.animati
       lines,
       dim,
       alternatives,
-      animation: key === 'earnings' ? styles.earnings : styles.tickers,
+      animation: key === 'earnings' ? styles.earnings : key === 'status' ? 'none' : styles.tickers,
     })),
     oneLineFontSize: settings.oneLineFontSize,
     bold: settings.bold,
@@ -371,9 +554,13 @@ const openQuotePage = (symbol) =>
 // Right-click menu on the tray icon (and the floating bar).
 function buildMenu() {
   const tickerItems = settings.tickers.map((symbol) => ({
-    label: formatMenuLine(symbol, quotes[symbol]),
+    label: formatMenuLine(symbol, quotes[symbol], tickerExtra(symbol)),
     click: () => openQuotePage(symbol),
   }));
+  const stale = settings.tickers.filter(isStale);
+  const staleItems = stale.length
+    ? [{ label: `⚠ Quotes not updating since ${clockTime(Math.min(...stale.map((s) => quotes[s].fetchedAt)))} – check your connection`, enabled: false }, { type: 'separator' }]
+    : [];
   const reporters = earningsSymbols();
   const reporterTitle = usExtendedSession() === 'post' ? 'Reporting After the Close Today' : 'Reporting Before the Open Today';
   const reporterItems = reporters.map((symbol) => ({ label: formatMenuLine(symbol, quotes[symbol]), click: () => openQuotePage(symbol) }));
@@ -383,6 +570,7 @@ function buildMenu() {
     : [{ type: 'separator' }, { label: reporterTitle, enabled: false }, ...reporterItems];
 
   return Menu.buildFromTemplate([
+    ...staleItems,
     ...(tickerItems.length ? tickerItems : [{ label: 'No tickers – open Settings to add some', enabled: false }]),
     ...earningsItems,
     { type: 'separator' },
@@ -406,6 +594,19 @@ const checkbox = (label, key) => ({
   click: (item) => updateSettings({ [key]: item.checked }),
 });
 
+const radio = (label, key, value) => ({
+  label,
+  type: 'radio',
+  checked: settings[key] === value,
+  click: () => updateSettings({ [key]: value }),
+});
+
+const SHORTCUT_SYMBOLS = { Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' };
+// "Control+Alt+Command+T" → "⌃⌥⌘T" on macOS, "Ctrl+Alt+Shift+T" elsewhere.
+const shortcutLabel = (accelerator) => (isMac
+  ? accelerator.split('+').map((k) => SHORTCUT_SYMBOLS[k] ?? k).join('')
+  : accelerator.replace('Control', 'Ctrl'));
+
 // Menu behind the gear icon in the popover.
 function buildGearMenu() {
   return Menu.buildFromTemplate([
@@ -422,10 +623,98 @@ function buildGearMenu() {
     { label: 'Motion & Timing…', click: () => popover?.webContents.send('popover:show-options') },
     checkbox('Pause Updates When Market Is Closed', 'pauseWhenClosed'),
     checkbox('Dim Tickers When Market Is Closed', 'dimWhenClosed'),
+    checkbox('Slow Down on Battery', 'batterySaver'),
+    checkbox('Warn When Quotes Stop Updating', 'staleWarning'),
+    checkbox('Show Earnings Badges (ER)', 'earningsBadges'),
+    {
+      label: 'US Market Status',
+      submenu: [
+        radio('Off', 'marketStatus', 'off'),
+        radio('Open/Closed Dot', 'marketStatus', 'dot'),
+        radio('Dot and Countdown', 'marketStatus', 'countdown'),
+      ],
+    },
+    {
+      label: 'Keyboard Shortcut',
+      submenu: [
+        radio('None', 'shortcut', ''),
+        ...store.SHORTCUTS.map((accelerator) => radio(shortcutLabel(accelerator), 'shortcut', accelerator)),
+      ],
+    },
     { label: 'Refresh Now', click: () => refresh(true) },
+    { type: 'separator' },
+    { label: 'Export Settings…', click: () => withDialog(exportSettings) },
+    { label: 'Import Settings…', click: () => withDialog(importSettings) },
     { type: 'separator' },
     { label: 'Quit', role: 'quit' },
   ]);
+}
+
+// Registers the global shortcut that opens and closes the popover. Returns false if another app has it.
+function applyShortcut() {
+  globalShortcut.unregisterAll();
+  return !settings.shortcut || globalShortcut.register(settings.shortcut, togglePopover);
+}
+
+// Keeps the popover open (and the app in front) while a system dialog is showing. If `fn` returns
+// true (settings were replaced), the popover reloads them.
+async function withDialog(fn) {
+  const open = !!popover?.isVisible();
+  if (open) setPopoverPinned(true);
+  if (isMac) app.focus({ steal: true });
+  let changed = false;
+  try {
+    changed = await fn();
+  } finally {
+    if (open && popover) {
+      setPopoverPinned(false);
+      if (changed) popover.webContents.send('popover:open', getPopoverState());
+      popover.focus();
+    }
+  }
+}
+
+async function exportSettings() {
+  const { canceled, filePath } = await dialog.showSaveDialog({
+    title: 'Export Settings',
+    defaultPath: path.join(app.getPath('documents'), 'open-stock-ticker-settings.json'),
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (canceled || !filePath) return;
+  try {
+    await fs.promises.writeFile(filePath, store.exportJson(settings));
+  } catch (err) {
+    dialog.showErrorBox('Couldn\'t export settings', err.message);
+  }
+}
+
+async function importSettings() {
+  const { canceled, filePaths } = await dialog.showOpenDialog({
+    title: 'Import Settings',
+    properties: ['openFile'],
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (canceled || !filePaths?.[0]) return;
+  let next;
+  try {
+    const { size } = await fs.promises.stat(filePaths[0]);
+    if (size > 1_000_000) throw new Error('The file is too large to be a settings export.');
+    next = store.importJson(await fs.promises.readFile(filePaths[0], 'utf8'), settings);
+  } catch (err) {
+    dialog.showErrorBox('Couldn\'t import settings', err.message);
+    return;
+  }
+  const { response } = await dialog.showMessageBox({
+    type: 'question',
+    buttons: ['Replace', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: 'Replace your current settings?',
+    detail: `The file has ${next.tickers.length} ticker${next.tickers.length === 1 ? '' : 's'}: ${next.tickers.slice(0, 8).join(', ')}${next.tickers.length > 8 ? ', …' : ''}. Your display, color, timing and alert settings will be replaced too.`,
+  });
+  if (response !== 0) return false;
+  updateSettings(next);
+  return true;
 }
 
 const webPreferences = () => ({
@@ -497,6 +786,16 @@ function updateSettings(patch) {
   const prev = settings;
   const defined = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
   settings = store.sanitize({ ...settings, ...defined });
+  if (prev.shortcut !== settings.shortcut && !applyShortcut()) {
+    const taken = settings.shortcut;
+    settings.shortcut = prev.shortcut;
+    applyShortcut();
+    dialog.showMessageBox({
+      type: 'warning',
+      message: `${shortcutLabel(taken)} is already in use`,
+      detail: 'Another app or the system has this shortcut. Pick a different one from the gear menu.',
+    });
+  }
   store.save(settings);
 
   if (settings.showStrip && !stripWindow) createStripWindow();
@@ -506,17 +805,20 @@ function updateSettings(patch) {
     rotationPage = 0;
     alternatePhase = 0;
     earningsIndex = 0;
-    scheduleTimers();
   }
   render('none');
+  syncTimers({ restart: timerKeys.some((key) => prev[key] !== settings[key]) });
   if (
     prev.tickers.join() !== settings.tickers.join()
     || prev.refreshSeconds !== settings.refreshSeconds
     || (prev.pauseWhenClosed && !settings.pauseWhenClosed)
     || (!prev.earningsMovers && settings.earningsMovers)
+    || (!prev.earningsBadges && settings.earningsBadges)
     || prev.earningsCount !== settings.earningsCount
   ) {
     refresh(true);
+  } else if (prev.batterySaver !== settings.batterySaver && !refreshing) {
+    scheduleNextRefresh();
   }
 }
 
@@ -630,7 +932,7 @@ function registerIpc() {
   ipcMain.handle('ticker:details', (event, input) => {
     const symbol = normalizeSymbol(input);
     if (!fromPopover(event) || !symbol) return null;
-    return tickerDetails(symbol, quotes[symbol]);
+    return tickerDetails(symbol, quotes[symbol], tickerExtra(symbol));
   });
 
   ipcMain.on('ticker:open', (event, input) => {

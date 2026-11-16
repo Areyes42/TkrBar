@@ -87,6 +87,7 @@
         <div>
           <div class="slider-row"><span class="row-label">Prices every</span><input type="range" data-setting="refreshSeconds"><output></output></div>
           <p class="hint">Under ~5 seconds, Yahoo may temporarily rate-limit you; the app backs off automatically.</p>
+          <p class="hint" id="refresh-battery-hint" hidden>Refreshing more often than every 10 seconds uses noticeably more battery. With <em>Slow Down on Battery</em> (gear menu) on, the app refreshes at most every 15 seconds while unplugged.</p>
         </div>
 
         <span class="label">Rotate:</span>
@@ -127,6 +128,7 @@
         <span class="sheet-state" id="sheet-state"></span>
       </div>
       <div class="sheet-extended" id="sheet-extended"></div>
+      <div class="sheet-extended" id="sheet-note"></div>
       <canvas class="chart" id="sheet-chart"></canvas>
 
       <div class="form">

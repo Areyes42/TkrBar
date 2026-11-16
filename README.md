@@ -13,8 +13,14 @@ A free, open source (MIT) ticker for stocks, indexes, currencies and crypto that
 - Optional: alternate each ticker between its closing price and its pre-market / after-hours price (PRE / AH badge)
 - Optional: during US pre-market and after hours, cycle through the day's 1–50 most-watched earnings reporters (ER badge; calendar from Nasdaq, ranked by Yahoo trending tickers and unusual volume)
 - US session timing follows the NYSE calendar, including holidays and 1 pm early closes
+- ER badge on your own tickers that report earnings today or on the next trading day (date and session in the right-click menu and ticker details)
+- Optional US market status at the start of the bar: an open/closed dot, or the dot plus a countdown to the next open or close
+- Stale-data warning: if a ticker's quotes stop updating (offline, blocked, rate-limited), it dims and gets a "!" badge, and the tooltip and menu say when it last updated
 - Custom colors (presets, hex, or the system color picker) for up/down price, price change, percentage change and symbol; optional bold font
 - Quotes refresh every 1–60 s (default 60 s), batched into one request per 20 tickers
+- Battery friendly: between full chart downloads (every 5 minutes) refreshes fetch only the latest quote, updates stop while the screen is locked, and on battery the app refreshes at most every 15 s (optional)
+- Optional global keyboard shortcut to open the popover
+- Export and import settings as a JSON file
 - Right-click the icon and pick a ticker to open it on Yahoo Finance
 - Launch at login
 - No account, no API key, no tracking
@@ -38,7 +44,7 @@ run in the macOS menu bar only.
 | Tickers, display lines, font, colors | Click the menu bar icon |
 | Chart, label, alerts, when to show a ticker | Double-click a ticker in the popover |
 | Animations, steady layout, refresh / rotation / alternation / earnings timing and count | **Motion & Timing…** at the bottom of the popover (also in the gear menu) |
-| Launch at login, floating bar, pause / dim when closed | Gear menu in the popover |
+| Launch at login, floating bar, pause / dim when closed, battery saver, stale warning, ER badges, US market status, keyboard shortcut, export / import | Gear menu in the popover |
 
 ## Symbol examples
 
@@ -62,6 +68,12 @@ npm install
 npm start
 ```
 
+Run the unit tests (no extra dependencies, uses Node's built-in test runner):
+
+```sh
+npm test
+```
+
 ## Building installers
 
 ```sh
@@ -75,10 +87,11 @@ first time, and Windows SmartScreen may warn until the app is code-signed.
 ## Data sources
 
 - **Quotes, intraday charts, ticker search and trending tickers:** Yahoo Finance's public web endpoints.
-- **Earnings calendar:** Nasdaq's public earnings calendar.
+- **Earnings calendar:** Nasdaq's public earnings calendar (also used for the ER badges on your tickers).
 
 Both are unofficial, may be delayed for some exchanges, and may change without notice. The fetching code
-is in `src/quotes.js` and `src/earnings.js`, so you can swap in another provider there.
+is in `src/quotes.js` and `src/earnings.js`, so you can swap in another provider there. Requests go through
+Electron's network stack, so system proxy settings (including corporate PAC files) are respected.
 
 ## License
 

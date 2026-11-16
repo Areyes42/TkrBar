@@ -47,10 +47,11 @@
 
   const packedWidth = (segs) => segs.reduce((w, s) => w + s.width, 0) + WORD_GAP * Math.max(0, segs.length - 1);
 
-  // The name and badge at the start of a line are its label; everything after it is values.
+  // The name and badges at the start of a line (and segments marked `label`) are its label;
+  // everything after it is values.
   function splitLabel(segs) {
     let i = 0;
-    while (i < segs.length && (segs[i].id === 'name' || segs[i].badge)) i++;
+    while (i < segs.length && (segs[i].id === 'name' || segs[i].badge || segs[i].label)) i++;
     return [segs.slice(0, i), segs.slice(i)];
   }
 

@@ -1,5 +1,5 @@
 const { net } = require('electron');
-const { normalizeSymbol, fetchTrending, fetchDailyBars, fetchDollarVolumes } = require('./quotes');
+const { normalizeSymbol, fetchTrending, fetchDailyBars, fetchDayStats } = require('./quotes');
 
 // Nasdaq's public earnings calendar (no API key); it rejects requests without browser-like headers.
 const CALENDAR_URL = 'https://api.nasdaq.com/api/calendar/earnings';
@@ -132,29 +132,49 @@ function attentionScore(entry, bars, trendRank) {
   return score + 0.2 * Math.log10(1 + entry.marketCap / 1e9);
 }
 
+const easternDate = (unixSeconds) => easternClock(new Date(unixSeconds * 1000)).date;
+
+// Daily bars before `today` don't change during the day, so each company's are fetched once a day.
+const historyCache = new Map();
+
+async function historyBars(symbol, today) {
+  const hit = historyCache.get(symbol);
+  if (hit?.date === today) return hit.bars;
+  const bars = (await fetchDailyBars(symbol)).filter(([t]) => easternDate(t) !== today);
+  historyCache.set(symbol, { date: today, bars });
+  return bars;
+}
+
 // "Most watched" order for one session's reporters (which arrive sorted by market cap).
-async function rankByAttention(list, trending) {
+async function rankByAttention(list, trending, today) {
   const trendRank = new Map(trending.map((symbol, i) => [symbol, i]));
   const sizable = list.filter((e) => e.marketCap >= MIN_MARKET_CAP);
-  const dollarVolumes = await fetchDollarVolumes(sizable.map((e) => e.symbol)).catch(() => new Map());
-  const mostTraded = [...sizable]
-    .sort((a, b) => (dollarVolumes.get(b.symbol) ?? 0) - (dollarVolumes.get(a.symbol) ?? 0))
-    .slice(0, CANDIDATES_BY_VOLUME);
-  const candidates = [...new Set([
-    ...list.slice(0, CANDIDATES_BY_SIZE),
-    ...mostTraded,
-    ...list.filter((e) => trendRank.has(e.symbol)),
-  ])];
-  const bars = await mapLimit(candidates, FETCH_CONCURRENCY, (e) => fetchDailyBars(e.symbol));
+  const trendingReporters = list.filter((e) => trendRank.has(e.symbol));
+  const statSymbols = [...new Set([...sizable, ...list.slice(0, CANDIDATES_BY_SIZE), ...trendingReporters].map((e) => e.symbol))];
+  // Today's price and volume, which also stand in for today's (still changing) daily bar.
+  const stats = await fetchDayStats(statSymbols).catch(() => new Map());
+  const dollarVolume = (e) => {
+    const s = stats.get(e.symbol);
+    return s ? s.price * s.volume : 0;
+  };
+  const mostTraded = [...sizable].sort((a, b) => dollarVolume(b) - dollarVolume(a)).slice(0, CANDIDATES_BY_VOLUME);
+  const candidates = [...new Set([...list.slice(0, CANDIDATES_BY_SIZE), ...mostTraded, ...trendingReporters])];
+  const histories = await mapLimit(candidates, FETCH_CONCURRENCY, (e) => historyBars(e.symbol, today));
+  const bars = candidates.map((e, i) => {
+    if (!histories[i]) return null;
+    const s = stats.get(e.symbol);
+    const todayBar = s && easternDate(s.time) === today ? [[s.time, s.price, s.volume]] : [];
+    return [...histories[i], ...todayBar].map(([, close, volume]) => [close, volume]);
+  });
   const scored = candidates
     .map((e, i) => ({ ...e, score: attentionScore(e, bars[i], trendRank) }))
     .sort((a, b) => b.score - a.score);
   return [...scored, ...list.filter((e) => !candidates.includes(e))];
 }
 
-// Companies reporting on `date` (YYYY-MM-DD), split by session, most watched first
-// (falls back to largest market cap first if Yahoo's data is unavailable).
-async function fetchEarnings(date) {
+// Companies reporting on `date` (YYYY-MM-DD) as { symbol, name, marketCap, session }, largest first.
+// session is 'pre', 'post' or null when Nasdaq doesn't say.
+async function fetchCalendar(date) {
   const res = await net.fetch(`${CALENDAR_URL}?date=${date}`, {
     cache: 'no-store',
     headers: HEADERS,
@@ -162,25 +182,35 @@ async function fetchEarnings(date) {
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const rows = (await res.json())?.data?.rows ?? [];
-
-  const result = { pre: [], post: [] };
+  const entries = [];
   for (const row of rows) {
-    const session = TIME_TO_SESSION[row.time];
     // Nasdaq writes share classes as BRK.B; Yahoo uses BRK-B.
     const symbol = normalizeSymbol(String(row.symbol ?? '').replace(/[./]/g, '-'));
-    if (!session || !symbol) continue;
-    result[session].push({
+    if (!symbol) continue;
+    entries.push({
       symbol,
       name: String(row.name ?? symbol),
       marketCap: Number(String(row.marketCap ?? '').replace(/[$,]/g, '')) || 0,
+      session: TIME_TO_SESSION[row.time] ?? null,
     });
   }
-  for (const list of Object.values(result)) list.sort((a, b) => b.marketCap - a.marketCap);
+  return entries.sort((a, b) => b.marketCap - a.marketCap);
+}
 
+// A day's reporters (from fetchCalendar) split by session, most watched first
+// (falls back to largest market cap first if Yahoo's data is unavailable).
+async function rankEarnings(entries, date) {
+  for (const [symbol, hit] of historyCache) {
+    if (hit.date !== date) historyCache.delete(symbol);
+  }
+  const result = { pre: [], post: [] };
+  for (const { session, ...entry } of entries) {
+    if (session) result[session].push(entry);
+  }
   const trending = await fetchTrending().catch(() => []);
   for (const session of Object.keys(result)) {
     try {
-      result[session] = await rankByAttention(result[session], trending);
+      result[session] = await rankByAttention(result[session], trending, date);
     } catch {
       // Keep market-cap order.
     }
@@ -188,4 +218,40 @@ async function fetchEarnings(date) {
   return result;
 }
 
-module.exports = { easternClock, usSession, usExtendedSession, fetchEarnings };
+// The NYSE trading day after `date` (YYYY-MM-DD).
+function nextTradingDate(date) {
+  const day = new Date(`${date}T12:00:00Z`);
+  for (;;) {
+    day.setUTCDate(day.getUTCDate() + 1);
+    const iso = day.toISOString().slice(0, 10);
+    const weekday = day.getUTCDay();
+    if (weekday !== 0 && weekday !== 6 && !nyseCalendar(day.getUTCFullYear()).holidays.has(iso)) return iso;
+  }
+}
+
+const HALF_HOUR_MS = 30 * 60_000;
+
+// When the US session next changes: { session, next, at: Date }. Every NYSE boundary falls on a
+// half hour in both Eastern and UTC time, so stepping through half hours finds it exactly.
+function nextUsSessionChange(date = new Date()) {
+  const session = usSession(date);
+  let t = Math.floor(date.getTime() / HALF_HOUR_MS) * HALF_HOUR_MS;
+  for (let i = 0; i < 10 * 48; i++) {
+    t += HALF_HOUR_MS;
+    const next = usSession(new Date(t));
+    if (next !== session) return { session, next, at: new Date(t) };
+  }
+  return { session, next: session, at: null };
+}
+
+module.exports = {
+  easternClock,
+  nyseCalendar,
+  usSession,
+  usExtendedSession,
+  nextTradingDate,
+  nextUsSessionChange,
+  attentionScore,
+  fetchCalendar,
+  rankEarnings,
+};

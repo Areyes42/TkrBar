@@ -1,0 +1,54 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const store = require('../src/settings');
+
+test('sanitize keeps valid values and drops or clamps invalid ones', () => {
+  const s = store.sanitize({
+    tickers: ['aapl', 'AAPL', 'bad symbol!', '^vix'],
+    refreshSeconds: 999,
+    marketStatus: 'countdown',
+    shortcut: store.SHORTCUTS[0],
+    staleWarning: false,
+    tickerOptions: { AAPL: { label: '  Apple  ', alertAbove: 200, alertBelow: -5 }, MSFT: { label: 'not tracked' } },
+  });
+  assert.deepEqual(s.tickers, ['AAPL', '^VIX']);
+  assert.equal(s.refreshSeconds, store.SECONDS.max);
+  assert.equal(s.marketStatus, 'countdown');
+  assert.equal(s.shortcut, store.SHORTCUTS[0]);
+  assert.equal(s.staleWarning, false);
+  assert.deepEqual(s.tickerOptions, { AAPL: { label: 'Apple', alertAbove: 200 } });
+});
+
+test('sanitize rejects unknown market status and shortcut values', () => {
+  const s = store.sanitize({ marketStatus: 'loud', shortcut: 'Command+Q', batterySaver: 'yes' });
+  assert.equal(s.marketStatus, 'off');
+  assert.equal(s.shortcut, '');
+  assert.equal(s.batterySaver, true);
+});
+
+test('settings export and import round-trip, keeping machine-specific settings', () => {
+  const mine = store.sanitize({ tickers: ['VOO', '^VIX'], refreshSeconds: 4, shortcut: store.SHORTCUTS[1], stripPosition: { x: 10, y: 20 } });
+  const exported = store.exportJson(mine);
+  assert.ok(!exported.includes('stripPosition'));
+  assert.ok(!exported.includes('shortcut'));
+
+  const other = store.sanitize({ shortcut: store.SHORTCUTS[0], stripPosition: { x: 1, y: 2 } });
+  const imported = store.importJson(exported, other);
+  assert.deepEqual(imported.tickers, ['VOO', '^VIX']);
+  assert.equal(imported.refreshSeconds, 4);
+  assert.equal(imported.shortcut, store.SHORTCUTS[0]);
+  assert.deepEqual(imported.stripPosition, { x: 1, y: 2 });
+});
+
+test('importJson rejects files that are not settings exports', () => {
+  assert.throws(() => store.importJson('{not json', {}), /not valid JSON/);
+  assert.throws(() => store.importJson('{"tickers":["AAPL"]}', {}), /not an Open Stock Ticker settings export/);
+  assert.throws(() => store.importJson('x'.repeat(1_000_001), {}), /too large/);
+});
+
+test('importJson sanitizes imported values', () => {
+  const text = JSON.stringify({ format: 'open-stock-ticker-settings', version: 1, settings: { tickers: ['ok', '<script>'], refreshSeconds: -3 } });
+  const s = store.importJson(text, store.defaults());
+  assert.deepEqual(s.tickers, ['OK']);
+  assert.equal(s.refreshSeconds, store.SECONDS.min);
+});
