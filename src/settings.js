@@ -16,16 +16,23 @@ const EARNINGS_COUNT = { min: 1, max: 50 };
 const MAX_LABEL_LENGTH = 16;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const MARKET_STATUS = ['off', 'dot', 'countdown'];
+// Indexes whose 9/21-day EMA crosses can be watched from the gear menu, even if they aren't tickers.
+const EMA_INDEXES = { '^GSPC': 'S&P 500', '^IXIC': 'Nasdaq Composite', '^NDX': 'Nasdaq 100', '^DJI': 'Dow Jones', '^RUT': 'Russell 2000' };
+// EMA badges on watched tickers: never, only on the day of a cross, or always (above / below).
+const EMA_BADGES = ['off', 'crosses', 'always'];
+const EMA_ALERT_KEY = /^[A-Z0-9^][A-Z0-9.\-=^]{0,19}\|(9|21)\|(pending|close)$/;
+const EMA_ALERT_VALUE = /^\d{4}-\d{2}-\d{2}:(above|below)$/;
+const MAX_EMA_ALERTS = 500;
 // Global shortcuts offered in the gear menu (Electron accelerators), per platform.
 const SHORTCUTS = process.platform === 'darwin'
   ? ['Control+Alt+Command+T', 'Control+Alt+Command+S', 'Alt+Command+T', 'Control+Alt+T']
   : ['Control+Alt+Shift+T', 'Control+Alt+Shift+S', 'Control+Alt+T', 'Alt+Shift+T'];
 const BOOLEAN_KEYS = [
   'pauseWhenClosed', 'dimWhenClosed', 'alertsEnabled', 'showStrip', 'alternateExtended', 'earningsMovers',
-  'fixedLayout', 'staleWarning', 'earningsBadges', 'batterySaver',
+  'fixedLayout', 'staleWarning', 'earningsBadges', 'batterySaver', 'emaNotify',
 ];
 // Machine-specific settings that aren't exported.
-const LOCAL_KEYS = ['stripPosition', 'shortcut'];
+const LOCAL_KEYS = ['stripPosition', 'shortcut', 'emaAlerted'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const ELEMENT_LABELS = {
@@ -85,10 +92,16 @@ const defaults = () => ({
   batterySaver: true,
   // Electron accelerator that toggles the popover, or '' for none.
   shortcut: '',
+  // Indexes (keys of EMA_INDEXES) whose 9/21-day EMA crosses are watched. Tickers can opt in too.
+  emaIndexes: [],
+  emaBadges: 'always',
+  emaNotify: true,
+  // Crosses already notified: { 'SYMBOL|9|pending': 'YYYY-MM-DD:above' }.
+  emaAlerted: {},
   alertsEnabled: false,
   rotateCount: 0,
   rotateSeconds: 5,
-  // { [symbol]: { label?, show?, alertAbove?, alertBelow?, alertMove?, moveAlertedOn? } }
+  // { [symbol]: { label?, show?, alertAbove?, alertBelow?, alertMove?, moveAlertedOn?, ema? } }
   tickerOptions: {},
   // The macOS menu bar can show text directly; the Windows tray cannot, so use the floating bar there.
   showStrip: process.platform !== 'darwin',
@@ -134,6 +147,15 @@ function sanitize(raw = {}) {
   if (ROTATE_COUNTS.includes(raw.rotateCount)) s.rotateCount = raw.rotateCount;
   if (MARKET_STATUS.includes(raw.marketStatus)) s.marketStatus = raw.marketStatus;
   if (SHORTCUTS.includes(raw.shortcut)) s.shortcut = raw.shortcut;
+  if (Array.isArray(raw.emaIndexes)) s.emaIndexes = Object.keys(EMA_INDEXES).filter((symbol) => raw.emaIndexes.includes(symbol));
+  if (EMA_BADGES.includes(raw.emaBadges)) s.emaBadges = raw.emaBadges;
+  if (raw.emaAlerted && typeof raw.emaAlerted === 'object') {
+    const entries = Object.entries(raw.emaAlerted)
+      .filter(([key, value]) => EMA_ALERT_KEY.test(key) && EMA_ALERT_VALUE.test(value))
+      .sort(([, a], [, b]) => (a < b ? 1 : -1))
+      .slice(0, MAX_EMA_ALERTS);
+    s.emaAlerted = Object.fromEntries(entries);
+  }
   if (raw.tickerOptions && typeof raw.tickerOptions === 'object') {
     for (const [key, o] of Object.entries(raw.tickerOptions)) {
       const symbol = normalizeSymbol(key);
@@ -145,6 +167,7 @@ function sanitize(raw = {}) {
         if (Number.isFinite(o[k]) && o[k] > 0) clean[k] = o[k];
       }
       if (DATE.test(o.moveAlertedOn)) clean.moveAlertedOn = o.moveAlertedOn;
+      if (o.ema === true) clean.ema = true;
       if (Object.keys(clean).length) s.tickerOptions[symbol] = clean;
     }
   }
@@ -204,6 +227,8 @@ module.exports = {
   importJson,
   MARKET_STATUS,
   SHORTCUTS,
+  EMA_INDEXES,
+  EMA_BADGES,
   MAX_TICKERS,
   MAX_LABEL_LENGTH,
   SECONDS,

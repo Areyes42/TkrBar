@@ -54,7 +54,7 @@ function parseResult(symbol, result) {
 
   return {
     symbol,
-    name: meta.shortName || meta.longName || symbol,
+    name: (meta.shortName || meta.longName || symbol).trim(),
     currency: meta.currency ?? '',
     currencySymbol: currencySymbol(meta),
     price,
@@ -69,6 +69,7 @@ function parseResult(symbol, result) {
       : null,
     // [unixSeconds, price] for today's 5-minute bars, including pre/post-market.
     points: (result.timestamp ?? []).map((t, i) => [t, closes[i]]).filter(([, c]) => typeof c === 'number'),
+    timezone: meta.exchangeTimezoneName ?? '',
     fetchedAt: Date.now(),
   };
 }
@@ -196,6 +197,24 @@ async function fetchDailyBars(symbol) {
     .filter(([, c, v]) => Number.isFinite(c) && Number.isFinite(v));
 }
 
+// About six months of daily [unixSeconds, close] bars, oldest first (enough for a settled 21-day EMA).
+async function fetchDailyCloses(symbol) {
+  const json = await getJson(`${CHART_URL}${encodeURIComponent(symbol)}?range=6mo&interval=1d`);
+  const result = json?.chart?.result?.[0];
+  const close = result?.indicators?.quote?.[0]?.close ?? [];
+  let lastT = -Infinity;
+  return (result?.timestamp ?? [])
+    .map((t, i) => [t, close[i]])
+    .filter(([t, c]) => {
+      if (!Number.isFinite(c) || t <= lastT) return false;
+      lastT = t;
+      return true;
+    });
+}
+
+// Latest quotes only (no intraday chart), 20 symbols per request.
+const fetchLightQuotes = (symbols) => fetchBatches(symbols, true);
+
 // Today's { price, volume, time } per symbol from light quotes, 20 symbols per request.
 async function fetchDayStats(symbols) {
   const stats = new Map();
@@ -235,6 +254,8 @@ module.exports = {
   extendedQuote,
   fetchTrending,
   fetchDailyBars,
+  fetchDailyCloses,
+  fetchLightQuotes,
   fetchDayStats,
   parseResult,
   needsBars,

@@ -151,11 +151,11 @@
   }
 
   const signature = (l) => JSON.stringify(l.columns.map((c) =>
-    [c.key, c.dim, c.segments.map((s) => [s.id, s.line, s.x, s.text, s.badge, s.color, s.chart?.join()])]));
+    [c.key, c.dim, c.segments.map((s) => [s.id, s.line, s.x, s.text, s.badge, s.strong, s.color, s.chart?.join()])]));
 
   const sameSegment = (a, b) => {
     if (a.chart || b.chart) return !!(a.chart && b.chart);
-    if (a.badge || b.badge) return a.badge === b.badge && a.color === b.color;
+    if (a.badge || b.badge) return a.badge === b.badge && a.color === b.color && !!a.strong === !!b.strong;
     return a.text === b.text && a.color === b.color;
   };
 
@@ -187,18 +187,19 @@
     ctx.stroke();
   }
 
+  // Strong badges (e.g. an EMA cross today) are filled solid with white text.
   function drawBadge(ctx, l, s, x, y) {
     const h = Math.min(l.lineHeight - 1, 12);
     const top = y + (l.lineHeight - h) / 2;
     ctx.save();
-    ctx.globalAlpha *= 0.28;
+    ctx.globalAlpha *= s.strong ? 0.9 : 0.28;
     ctx.fillStyle = s.color;
     ctx.beginPath();
     ctx.roundRect(x, top, s.width, h, 3);
     ctx.fill();
     ctx.restore();
     ctx.font = l.badgeFont;
-    ctx.fillStyle = s.color;
+    ctx.fillStyle = s.strong ? '#ffffff' : s.color;
     ctx.textBaseline = 'middle';
     ctx.fillText(s.badge, x + 3, top + h / 2 + 0.5);
   }

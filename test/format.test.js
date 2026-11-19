@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const store = require('../src/settings');
-const { tickerLines, marketStatusLines, earningsText, duration } = require('../src/format');
+const { tickerLines, marketStatusLines, earningsText, emaText, duration } = require('../src/format');
 
 const settings = (overrides = {}) => store.sanitize({ tickers: ['VOO'], lines: [['name', 'price'], ['percent'], []], ...overrides });
 const quote = { symbol: 'VOO', price: 100, previousClose: 98, change: 2, changePercent: 2.04, decimals: 2, currencySymbol: '$', points: [], period: null };
@@ -47,4 +47,21 @@ test('earningsText describes today or the next trading day and the session', () 
   assert.equal(earningsText({ date: '2026-11-17', session: 'pre' }, '2026-11-16'), 'Earnings Tue, Nov 17 before the open');
   assert.equal(earningsText({ date: '2026-11-17', session: null }, '2026-11-16'), 'Earnings Tue, Nov 17');
   assert.equal(earningsText(null, '2026-11-16'), '');
+});
+
+test('EMA badges show direction and period, and are strong on a cross', () => {
+  const s = settings();
+  const lines = tickerLines('VOO', quote, s, { ema: [{ period: 9, up: true, strong: true }, { period: 21, up: false, strong: false }] });
+  const ema = lines[0].filter((seg) => seg.id.startsWith('badge-ema'));
+  assert.deepEqual(ema.map((seg) => [seg.badge, seg.color, seg.strong]), [['▲9', s.colors.pricePos, true], ['▼21', s.colors.priceNeg, false]]);
+});
+
+test('emaText describes the level, side and any cross', () => {
+  const signals = [
+    { period: 9, ema: 6812.4, state: 'above', crossed: { dir: 'above', t: 1, pending: true } },
+    { period: 21, ema: 6790.1, state: 'below', crossed: { dir: 'below', t: 2, pending: false } },
+  ];
+  const dateOf = (t) => (t === 1 ? '2026-11-16' : '2026-11-13');
+  assert.equal(emaText({ decimals: 2 }, signals, '2026-11-16', dateOf),
+    '9-day EMA 6,812.40 – above, crossing above today (confirmed if it closes there)\n21-day EMA 6,790.10 – below, crossed below on Fri, Nov 13');
 });

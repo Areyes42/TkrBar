@@ -4,10 +4,13 @@ const {
 const fs = require('node:fs');
 const path = require('node:path');
 const store = require('./settings');
-const { normalizeSymbol, fetchQuote, fetchQuotes, searchSymbols, marketState, extendedQuote } = require('./quotes');
 const {
-  tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, clockTime, money, signed,
+  normalizeSymbol, fetchQuote, fetchQuotes, fetchLightQuotes, fetchDailyCloses, searchSymbols, marketState, extendedQuote,
+} = require('./quotes');
+const {
+  tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, emaText, clockTime, money, signed, number,
 } = require('./format');
+const { emaSignals, tradingDate } = require('./ema');
 const {
   easternClock, usSession, usExtendedSession, nextTradingDate, nextUsSessionChange, fetchCalendar, rankEarnings,
 } = require('./earnings');
@@ -31,6 +34,9 @@ const BATTERY_REFRESH_SECONDS = 15;
 // A ticker is flagged as stale after this many failed fetches in a row, once its data is this old.
 const STALE_FAILURES = 2;
 const STALE_AGE_MS = 60_000;
+// Watched EMA indexes that aren't tickers get light quotes at most this often.
+const EMA_QUOTE_MS = 60_000;
+const EMA_RETRY_MS = 10 * 60_000;
 
 let settings;
 let tray = null;
@@ -65,6 +71,10 @@ let onBattery = false;
 let locked = false;
 // Consecutive failed fetches per symbol.
 const failCounts = new Map();
+// Daily closes for EMA crosses: { [symbol]: { dayStart, bars } }, refetched once per trading day.
+const emaHistory = new Map();
+const emaRetryAt = new Map();
+let emaLoading = false;
 let previewing = false;
 const previewTimers = [];
 const quotes = {};
@@ -178,8 +188,21 @@ async function fetchAndRender(force) {
     })
     : settings.tickers;
   const symbols = [...new Set([...userSymbols, ...earningsSymbols()])];
+  const shown = new Set([...settings.tickers, ...earningsSymbols()]);
+  const emaOnly = emaWatched().filter((s) => {
+    if (shown.has(s)) return false;
+    const q = quotes[s];
+    const every = q && marketState(q) === 'closed' ? PAUSED_POLL_MS : Math.max(EMA_QUOTE_MS, refreshIntervalMs());
+    return force || !q || now - q.fetchedAt >= every;
+  });
 
-  const fresh = symbols.length ? await fetchQuotes(symbols, quotes) : {};
+  const [fresh, emaFresh] = await Promise.all([
+    symbols.length ? fetchQuotes(symbols, quotes) : {},
+    emaOnly.length ? fetchLightQuotes(emaOnly).catch(() => ({})) : {},
+  ]);
+  for (const [symbol, quote] of Object.entries(emaFresh)) {
+    if (quote) quotes[symbol] = quote;
+  }
   const results = Object.values(fresh);
   failedRefreshes = results.length && results.every((q) => !q) ? failedRefreshes + 1 : 0;
   for (const [symbol, quote] of Object.entries(fresh)) {
@@ -191,9 +214,112 @@ async function fetchAndRender(force) {
     }
   }
   checkAlerts();
+  checkEmaAlerts();
   render('update');
   syncTimers();
   scheduleNextRefresh();
+  refreshEmaHistory();
+}
+
+// Symbols whose 9/21-day EMA crosses are watched: indexes picked in the gear menu, plus tickers
+// that opted in from their details.
+function emaWatched(s = settings) {
+  const tickers = s.tickers.filter((symbol) => s.tickerOptions[symbol]?.ema);
+  return [...new Set([...s.emaIndexes, ...tickers])];
+}
+
+// Fetches daily closes for watched symbols whose trading day has changed since the last fetch.
+async function refreshEmaHistory() {
+  if (emaLoading) return;
+  const now = Date.now();
+  const due = emaWatched().filter((s) => {
+    const q = quotes[s];
+    return q && emaHistory.get(s)?.dayStart !== dayStartOf(q) && now >= (emaRetryAt.get(s) ?? 0);
+  });
+  if (!due.length) return;
+  emaLoading = true;
+  try {
+    for (const symbol of due) {
+      try {
+        emaHistory.set(symbol, { dayStart: dayStartOf(quotes[symbol]), bars: await fetchDailyCloses(symbol) });
+        emaRetryAt.delete(symbol);
+      } catch {
+        emaRetryAt.set(symbol, Date.now() + EMA_RETRY_MS);
+      }
+    }
+    const watched = new Set(emaWatched());
+    for (const symbol of emaHistory.keys()) {
+      if (!watched.has(symbol)) emaHistory.delete(symbol);
+    }
+  } finally {
+    emaLoading = false;
+  }
+  checkEmaAlerts();
+  render('update');
+}
+
+const dayStartOf = (q) => q.period?.regular?.start ?? 0;
+
+// 9/21-day EMA signals for a watched symbol, or [] until its history for today has loaded.
+function emaFor(symbol) {
+  const q = quotes[symbol];
+  const history = emaHistory.get(symbol);
+  if (!q || !history || history.dayStart !== dayStartOf(q)) return [];
+  return emaSignals(history.bars, q);
+}
+
+const emaName = (symbol) =>
+  settings.tickerOptions[symbol]?.label || store.EMA_INDEXES[symbol] || quotes[symbol]?.name || symbol;
+
+// Notifies each new cross once: when the price crosses during the session (pending), and again if
+// the session closes on the other side.
+function checkEmaAlerts() {
+  if (!settings.emaNotify || !Notification.isSupported()) return;
+  let changed = false;
+  for (const symbol of emaWatched()) {
+    const q = quotes[symbol];
+    const groups = new Map();
+    for (const signal of emaFor(symbol)) {
+      const { crossed } = signal;
+      if (!crossed) continue;
+      const kind = crossed.pending ? 'pending' : 'close';
+      const key = `${symbol}|${signal.period}|${kind}`;
+      const value = `${tradingDate(crossed.t, q.timezone)}:${crossed.dir}`;
+      if (settings.emaAlerted[key] === value) continue;
+      settings.emaAlerted[key] = value;
+      changed = true;
+      const group = `${kind}|${crossed.dir}`;
+      groups.set(group, [...(groups.get(group) ?? []), signal]);
+    }
+    for (const [group, signals] of groups) {
+      const [kind, dir] = group.split('|');
+      const periods = signals.map((s) => s.period).join('- and ');
+      const plural = signals.length > 1 ? 'EMAs' : 'EMA';
+      const title = kind === 'pending'
+        ? `${emaName(symbol)} is crossing ${dir} its ${periods}-day ${plural}`
+        : `${emaName(symbol)} closed ${dir} its ${periods}-day ${plural}`;
+      const levels = signals.map((s) => `${s.period}-day EMA ${number(s.ema, q.decimals)}`).join(', ');
+      const body = `${kind === 'pending' ? 'Now' : 'Closed at'} ${money(q, q.price)} (${signed(q.changePercent, 2)}%). ${levels}.`
+        + (kind === 'pending' ? ' Confirmed if it closes there.' : '');
+      notify(symbol, title, body);
+    }
+  }
+  if (changed) {
+    // Forget notified crosses for symbols that are no longer watched.
+    const watched = new Set(emaWatched());
+    for (const key of Object.keys(settings.emaAlerted)) {
+      if (!watched.has(key.split('|')[0])) delete settings.emaAlerted[key];
+    }
+    store.save(settings);
+  }
+}
+
+// ▲9 / ▼21 badges for a watched ticker, per the "EMA badges" setting.
+function emaBadges(symbol) {
+  if (settings.emaBadges === 'off') return [];
+  return emaFor(symbol)
+    .filter((s) => settings.emaBadges === 'always' || s.crossed)
+    .map((s) => ({ period: s.period, up: s.state === 'above', strong: !!s.crossed }));
 }
 
 // The refresh interval, stretched while on battery power when "Slow Down on Battery" is on.
@@ -292,10 +418,18 @@ function earningsFor(symbol) {
   return null;
 }
 
-const tickerExtra = (symbol) => ({
-  stale: isStale(symbol),
-  earnings: earningsText(earningsFor(symbol), easternClock().date),
-});
+function tickerExtra(symbol) {
+  const signals = emaFor(symbol);
+  const q = quotes[symbol];
+  return {
+    stale: isStale(symbol),
+    earnings: earningsText(earningsFor(symbol), easternClock().date),
+    ema: signals,
+    emaText: q && signals.length
+      ? emaText(q, signals, tradingDate(Date.now() / 1000, q.timezone), (t) => tradingDate(t, q.timezone))
+      : '',
+  };
+}
 
 // Biggest companies reporting in the current US pre-market or after-hours session.
 function earningsSymbols() {
@@ -371,7 +505,7 @@ function displayItems(source = quotes) {
   const items = sessionTickers().map((symbol) => {
     const q = source[symbol];
     const stale = isStale(symbol);
-    const flags = { stale, earnings: !!earningsFor(symbol) };
+    const flags = { stale, earnings: !!earningsFor(symbol), ema: emaBadges(symbol) };
     return {
       key: symbol,
       symbol,
@@ -627,6 +761,31 @@ function buildGearMenu() {
     checkbox('Warn When Quotes Stop Updating', 'staleWarning'),
     checkbox('Show Earnings Badges (ER)', 'earningsBadges'),
     {
+      label: '9/21-Day EMA Crosses',
+      submenu: [
+        { label: 'Watch Indexes', enabled: false },
+        ...Object.entries(store.EMA_INDEXES).map(([symbol, name]) => ({
+          label: `${name} (${symbol})`,
+          type: 'checkbox',
+          checked: settings.emaIndexes.includes(symbol),
+          click: (item) => updateSettings({
+            emaIndexes: item.checked ? [...settings.emaIndexes, symbol] : settings.emaIndexes.filter((s) => s !== symbol),
+          }),
+        })),
+        { label: 'Other tickers: turn on in their details (double-click)', enabled: false },
+        { type: 'separator' },
+        checkbox('Notify on Crosses', 'emaNotify'),
+        {
+          label: 'Menu Bar Badges',
+          submenu: [
+            radio('Off', 'emaBadges', 'off'),
+            radio('Only on the Day of a Cross', 'emaBadges', 'crosses'),
+            radio('Always (Above ▲ / Below ▼)', 'emaBadges', 'always'),
+          ],
+        },
+      ],
+    },
+    {
       label: 'US Market Status',
       submenu: [
         radio('Off', 'marketStatus', 'off'),
@@ -814,6 +973,7 @@ function updateSettings(patch) {
     || (prev.pauseWhenClosed && !settings.pauseWhenClosed)
     || (!prev.earningsMovers && settings.earningsMovers)
     || (!prev.earningsBadges && settings.earningsBadges)
+    || emaWatched(prev).join() !== emaWatched().join()
     || prev.earningsCount !== settings.earningsCount
   ) {
     refresh(true);
@@ -861,6 +1021,7 @@ const POPOVER_KEYS = [
 
 function getPopoverState() {
   return {
+    emaIndexes: settings.emaIndexes,
     settings: Object.fromEntries(POPOVER_KEYS.map((key) => [key, settings[key]])),
     animations: store.ANIMATIONS,
     seconds: store.SECONDS,

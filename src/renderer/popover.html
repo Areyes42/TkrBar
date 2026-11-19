@@ -129,6 +129,7 @@
       </div>
       <div class="sheet-extended" id="sheet-extended"></div>
       <div class="sheet-extended" id="sheet-note"></div>
+      <div class="sheet-extended" id="sheet-ema"></div>
       <canvas class="chart" id="sheet-chart"></canvas>
 
       <div class="form">
@@ -142,6 +143,12 @@
         <div>
           <div class="chips" id="sheet-show"></div>
           <p class="hint">E.g. hide ^VIX after the close, or show a ticker only in pre-market and after hours (US: 4:00–9:30 ET and the 4 hours after the close, skipping NYSE holidays).</p>
+        </div>
+
+        <span class="label">EMA:</span>
+        <div>
+          <label class="inline"><input type="checkbox" id="sheet-ema-watch"> Watch 9- and 21-day EMA crosses</label>
+          <p class="hint" id="sheet-ema-hint">Shows ▲ / ▼ badges for whether the price is above or below each daily EMA (filled on the day it crosses), draws the EMAs on the chart, and notifies when it crosses during the session and again if it closes there. Badge and notification options are in the gear menu under 9/21-Day EMA Crosses.</p>
         </div>
 
         <span class="label">Alerts:</span>

@@ -52,3 +52,18 @@ test('importJson sanitizes imported values', () => {
   assert.deepEqual(s.tickers, ['OK']);
   assert.equal(s.refreshSeconds, store.SECONDS.min);
 });
+
+test('sanitize keeps known EMA indexes, opted-in tickers and well-formed notified crosses', () => {
+  const s = store.sanitize({
+    tickers: ['AAPL'],
+    emaIndexes: ['^NDX', '^GSPC', 'AAPL', '^FAKE'],
+    emaBadges: 'sometimes',
+    tickerOptions: { AAPL: { ema: true } },
+    emaAlerted: { '^GSPC|21|close': '2026-11-16:above', '^GSPC|50|close': '2026-11-16:above', 'AAPL|9|pending': 'yesterday' },
+  });
+  assert.deepEqual(s.emaIndexes, ['^GSPC', '^NDX']);
+  assert.equal(s.emaBadges, 'always');
+  assert.deepEqual(s.tickerOptions, { AAPL: { ema: true } });
+  assert.deepEqual(s.emaAlerted, { '^GSPC|21|close': '2026-11-16:above' });
+  assert.ok(!store.exportJson(s).includes('emaAlerted'));
+});

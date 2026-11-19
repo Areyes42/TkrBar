@@ -474,6 +474,11 @@ async function openSheet(symbol) {
   $('#alert-move').value = o.alertMove ?? '';
   $('#alerts-enabled').checked = draft.alertsEnabled;
   updateAlertInputs();
+  // Indexes watched from the gear menu are always on here.
+  const watchedIndex = state.emaIndexes.includes(symbol);
+  $('#sheet-ema-watch').checked = watchedIndex || !!o.ema;
+  $('#sheet-ema-watch').disabled = watchedIndex;
+  $('#sheet-ema').textContent = '';
 
   $('#main-view').hidden = true;
   $('#sheet').hidden = false;
@@ -500,6 +505,7 @@ async function refreshSheet() {
   $('#sheet-state').textContent = d.stateText;
   $('#sheet-extended').textContent = d.extendedText;
   $('#sheet-note').textContent = d.noteText;
+  $('#sheet-ema').textContent = d.emaText;
   drawChart();
 }
 
@@ -518,6 +524,7 @@ function updateTickerOptions() {
     alertMove: number('#alert-move'),
     // A new daily-move threshold may notify again today.
     moveAlertedOn: number('#alert-move') === prev.alertMove ? prev.moveAlertedOn : undefined,
+    ema: !state.emaIndexes.includes(sheetSymbol) && $('#sheet-ema-watch').checked ? true : undefined,
   };
   const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined));
   if (Object.keys(clean).length) draft.tickerOptions[sheetSymbol] = clean;
@@ -528,7 +535,7 @@ function updateAlertInputs() {
   for (const id of ['#alert-above', '#alert-below', '#alert-move']) $(id).disabled = !draft.alertsEnabled;
 }
 
-for (const id of ['#sheet-label', '#alert-above', '#alert-below', '#alert-move']) {
+for (const id of ['#sheet-label', '#alert-above', '#alert-below', '#alert-move', '#sheet-ema-watch']) {
   $(id).addEventListener('input', updateTickerOptions);
 }
 $('#alerts-enabled').addEventListener('change', (e) => {
@@ -562,12 +569,12 @@ function drawChart() {
     return;
   }
 
-  const { points, period, previousClose, decimals } = chart;
+  const { points, period, previousClose, decimals, emas = [] } = chart;
   const regular = period?.regular;
   const lastT = points.at(-1)[0];
   const start = Math.min(points[0][0], regular?.start ?? Infinity);
   const end = regular && lastT < regular.end ? regular.end : Math.max(lastT, period?.post?.end ?? lastT);
-  const prices = points.map(([, p]) => p).concat(previousClose);
+  const prices = points.map(([, p]) => p).concat(previousClose, emas.map((e) => e.value));
   const pad = (Math.max(...prices) - Math.min(...prices)) * 0.08 || 1;
   const lo = Math.min(...prices) - pad;
   const hi = Math.max(...prices) + pad;
@@ -599,6 +606,24 @@ function drawChart() {
   ctx.lineTo(right, yOf(previousClose));
   ctx.stroke();
   ctx.setLineDash([]);
+
+  // Daily EMAs, labeled on the left.
+  const emaColors = ['#0a84ff', '#ff9f0a'];
+  emas.forEach(({ period: n, value }, i) => {
+    const y = yOf(value);
+    ctx.strokeStyle = emaColors[i % emaColors.length];
+    ctx.lineWidth = 1;
+    ctx.setLineDash([6, 3]);
+    ctx.beginPath();
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = emaColors[i % emaColors.length];
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`${n} EMA ${fmt(value)}`, left + 2 + i * 110, y - 2);
+  });
 
   // Area + line.
   const gradient = ctx.createLinearGradient(0, top, 0, bottom);
