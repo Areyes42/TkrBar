@@ -58,7 +58,7 @@
   // sticky: { widths: Map, orders: Map } — in the fixed layout, labels hug the left, values sit in
   // reserved right-aligned slots, and every slot keeps the widest size it has needed (including
   // `alternatives`: content the column will show later), so updates never push things around.
-  function layout(ctx, { columns, oneLineFontSize, bold, fixedLayout }, sticky) {
+  function layout(ctx, { columns, oneLineFontSize, bold, fixedLayout, inactive = false }, sticky) {
     const lineCount = Math.max(1, ...columns.map((c) => c.lines.length));
     const lineHeight = HEIGHT / lineCount;
     const fontSize = lineCount === 1 ? oneLineFontSize : lineHeight * 0.86;
@@ -147,11 +147,11 @@
     });
 
     const width = Math.max(1, Math.ceil(x - (columns.length ? COLUMN_GAP : 0)));
-    return { width, lineCount, lineHeight, font, badgeFont, tabular, columns: laidOut };
+    return { width, lineCount, lineHeight, font, badgeFont, tabular, columns: laidOut, inactive };
   }
 
-  const signature = (l) => JSON.stringify(l.columns.map((c) =>
-    [c.key, c.dim, c.segments.map((s) => [s.id, s.line, s.x, s.text, s.badge, s.strong, s.color, s.chart?.join()])]));
+  const signature = (l) => JSON.stringify([l.inactive, l.columns.map((c) =>
+    [c.key, c.dim, c.segments.map((s) => [s.id, s.line, s.x, s.text, s.badge, s.strong, s.color, s.chart?.join()])])]);
 
   const sameSegment = (a, b) => {
     if (a.chart || b.chart) return !!(a.chart && b.chart);
@@ -397,7 +397,7 @@
     }
 
     // payload: { columns: [{ key, dim, animation, lines, alternatives? }], oneLineFontSize, bold,
-    //            fixedLayout, transition: 'update' | 'cycle' | 'none' }
+    //            fixedLayout, inactive?, transition: 'update' | 'cycle' | 'none' }
     render(payload) {
       // Reserved slot widths start over when settings change (transition 'none').
       if (!payload.fixedLayout) this.sticky = null;
@@ -445,6 +445,7 @@
       if (this.canvas.height !== HEIGHT * SCALE) this.canvas.height = HEIGHT * SCALE;
       this.ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
       this.ctx.clearRect(0, 0, width, HEIGHT);
+      this.ctx.globalAlpha = to.inactive ? DIM_ALPHA : 1;
       if (from) drawFrame(this.ctx, from, to, elapsed, transition);
       else drawFrame(this.ctx, null, to, Infinity, 'none');
       this.onFrame(this.canvas, width);

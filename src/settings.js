@@ -29,7 +29,7 @@ const SHORTCUTS = process.platform === 'darwin'
   : ['Control+Alt+Shift+T', 'Control+Alt+Shift+S', 'Control+Alt+T', 'Alt+Shift+T'];
 const BOOLEAN_KEYS = [
   'pauseWhenClosed', 'dimWhenClosed', 'alertsEnabled', 'showStrip', 'alternateExtended', 'earningsMovers',
-  'fixedLayout', 'staleWarning', 'earningsBadges', 'batterySaver', 'emaNotify',
+  'fixedLayout', 'staleWarning', 'earningsBadges', 'batterySaver', 'emaNotify', 'dimWhenInactive',
 ];
 // Machine-specific settings that aren't exported.
 const LOCAL_KEYS = ['stripPosition', 'shortcut', 'emaAlerted'];
@@ -82,6 +82,7 @@ const defaults = () => ({
   earningsSeconds: 3,
   pauseWhenClosed: false,
   dimWhenClosed: false,
+  dimWhenInactive: false,
   // Dim tickers and flag them with "!" when their quotes stop updating.
   staleWarning: true,
   // "ER" badge on your tickers that report earnings today or on the next trading day.

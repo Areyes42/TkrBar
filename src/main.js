@@ -80,6 +80,7 @@ const previewTimers = [];
 const quotes = {};
 // Keeps notifications referenced so their click handlers aren't garbage collected.
 const activeNotifications = new Set();
+const activeMenus = new Set();
 
 // The menu bar image and popover are tiny 2D drawings; skipping the GPU process saves memory and wakeups.
 app.disableHardwareAcceleration();
@@ -93,6 +94,8 @@ if (!app.requestSingleInstanceLock()) {
 
 // Keep running in the menu bar / tray when windows are closed.
 app.on('window-all-closed', () => {});
+app.on('browser-window-focus', renderTrayFocus);
+app.on('browser-window-blur', renderTrayFocus);
 
 function init() {
   if (isMac) {
@@ -629,6 +632,7 @@ function renderTrayImage(items, transition, styles = { tickers: settings.animati
     return;
   }
   trayRenderer.webContents.send('tray:render', {
+    inactive: settings.dimWhenInactive && !BrowserWindow.getFocusedWindow() && !activeMenus.size,
     columns: items.map(({ key, lines, dim, alternatives }) => ({
       key,
       lines,
@@ -641,6 +645,25 @@ function renderTrayImage(items, transition, styles = { tickers: settings.animati
     fixedLayout: settings.fixedLayout,
     transition,
   });
+}
+
+function renderTrayFocus() {
+  if (isMac && settings?.dimWhenInactive && trayRendererReady && !previewing) {
+    renderTrayImage(displayItems(), 'update');
+  }
+}
+
+function trackMenuFocus(menu) {
+  if (!isMac) return menu;
+  menu.on('menu-will-show', () => {
+    activeMenus.add(menu);
+    renderTrayFocus();
+  });
+  menu.on('menu-will-close', () => {
+    activeMenus.delete(menu);
+    renderTrayFocus();
+  });
+  return menu;
 }
 
 function nudgedQuotes(factor) {
@@ -703,7 +726,7 @@ function buildMenu() {
     ? [{ type: 'separator' }, { label: `${reporterTitle} (${reporters.length})`, submenu: reporterItems }]
     : [{ type: 'separator' }, { label: reporterTitle, enabled: false }, ...reporterItems];
 
-  return Menu.buildFromTemplate([
+  return trackMenuFocus(Menu.buildFromTemplate([
     ...staleItems,
     ...(tickerItems.length ? tickerItems : [{ label: 'No tickers – open Settings to add some', enabled: false }]),
     ...earningsItems,
@@ -718,7 +741,7 @@ function buildMenu() {
     { label: 'Refresh Now', click: () => refresh(true) },
     { type: 'separator' },
     { label: 'Quit', role: 'quit' },
-  ]);
+  ]));
 }
 
 const checkbox = (label, key) => ({
@@ -743,7 +766,7 @@ const shortcutLabel = (accelerator) => (isMac
 
 // Menu behind the gear icon in the popover.
 function buildGearMenu() {
-  return Menu.buildFromTemplate([
+  return trackMenuFocus(Menu.buildFromTemplate([
     { label: `Version ${app.getVersion()}`, enabled: false },
     { type: 'separator' },
     {
@@ -757,6 +780,7 @@ function buildGearMenu() {
     { label: 'Motion & Timing…', click: () => popover?.webContents.send('popover:show-options') },
     checkbox('Pause Updates When Market Is Closed', 'pauseWhenClosed'),
     checkbox('Dim Tickers When Market Is Closed', 'dimWhenClosed'),
+    ...(isMac ? [checkbox('Dim Menu Bar When App Is Inactive', 'dimWhenInactive')] : []),
     checkbox('Slow Down on Battery', 'batterySaver'),
     checkbox('Warn When Quotes Stop Updating', 'staleWarning'),
     checkbox('Show Earnings Badges (ER)', 'earningsBadges'),
@@ -806,7 +830,7 @@ function buildGearMenu() {
     { label: 'Import Settings…', click: () => withDialog(importSettings) },
     { type: 'separator' },
     { label: 'Quit', role: 'quit' },
-  ]);
+  ]));
 }
 
 // Registers the global shortcut that opens and closes the popover. Returns false if another app has it.
@@ -1060,6 +1084,7 @@ async function showPopover() {
   if (isMac) app.focus({ steal: true });
   popover.show();
   popover.focus();
+  renderTrayFocus();
 }
 
 function hidePopover() {
@@ -1067,6 +1092,7 @@ function hidePopover() {
   setPopoverPinned(false);
   if (!popover.isVisible()) return;
   popover.hide();
+  renderTrayFocus();
   popoverHiddenAt = Date.now();
   // The popover's renderer uses ~100 MB, so release it when it hasn't been opened for a while.
   clearTimeout(popoverIdleTimer);
