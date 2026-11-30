@@ -236,7 +236,9 @@ h1 {
   font-size: 12px;
 }
 
-#sheet-note { min-height: 0; }
+#sheet-note,
+#sheet-ema { min-height: 0; }
+#sheet-ema { white-space: pre-line; }
 
 .chart {
   display: block;

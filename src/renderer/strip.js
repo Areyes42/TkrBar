@@ -30,8 +30,9 @@ function render(items) {
         if (segment.badge) {
           span.className = 'badge';
           span.textContent = segment.badge;
-          span.style.color = segment.color;
+          span.style.color = segment.strong ? '#fff' : segment.color;
           span.style.borderColor = segment.color;
+          if (segment.strong) span.style.background = segment.color;
           return span;
         }
         span.textContent = segment.text;

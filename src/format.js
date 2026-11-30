@@ -64,6 +64,7 @@ function segment(element, symbol, q, settings, ext) {
 // view.extended: show pre/after-hours values (with an AH/PRE badge) when available.
 // view.badge: force a badge, e.g. 'ER' for the earnings slot.
 // view.earnings: add an ER badge (the company reports soon). view.stale: add a "!" badge.
+// view.ema: [{ period, up, strong }] adds ▲9 / ▼21 badges; strong marks a cross.
 function tickerLines(symbol, q, settings, view = {}) {
   const ext = q && view.extended ? extendedQuote(q) : null;
   const main = view.badge ?? (ext && SESSION_BADGE[ext.session]);
@@ -71,6 +72,12 @@ function tickerLines(symbol, q, settings, view = {}) {
     main && { id: 'badge', badge: main, color: settings.colors.badge },
     view.earnings && main !== 'ER' && { id: 'badge-er', badge: 'ER', color: settings.colors.badge },
     view.stale && { id: 'badge-stale', badge: '!', color: STALE_COLOR },
+    ...(view.ema ?? []).map(({ period, up, strong }) => ({
+      id: `badge-ema${period}`,
+      badge: `${up ? '▲' : '▼'}${period}`,
+      color: up ? settings.colors.pricePos : settings.colors.priceNeg,
+      strong: !!strong,
+    })),
   ].filter(Boolean);
   // When values alternate (or in the earnings slot), the separate Pre/After-Hours element is redundant.
   const hideExtended = settings.alternateExtended || view.badge;
@@ -127,11 +134,24 @@ function earningsText(info, today) {
   return `Earnings ${when}${time}`;
 }
 
+// "9-day EMA 6,812.40 – above, crossed above today (if it closes there)". `today` is YYYY-MM-DD.
+function emaText(q, signals, today, dateOf) {
+  return signals.map(({ period, ema, state, crossed }) => {
+    let text = `${period}-day EMA ${number(ema, q.decimals)} – ${state}`;
+    if (crossed) {
+      const day = dateOf(crossed.t);
+      const when = day === today ? 'today' : `on ${new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })}`;
+      text += crossed.pending ? `, crossing ${crossed.dir} ${when} (confirmed if it closes there)` : `, crossed ${crossed.dir} ${when}`;
+    }
+    return text;
+  }).join('\n');
+}
+
 const clockTime = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
-// extra: { earnings: earningsText string, stale: boolean }
+// extra: { earnings: earningsText string, stale: boolean, emaText: string, ema: [{ period, ema }] }
 function tickerDetails(symbol, q, extra = {}) {
-  if (!q) return { symbol, name: '', priceText: '–', changeText: '', up: true, stateText: '', extendedText: '', noteText: extra.earnings ?? '', chart: null };
+  if (!q) return { symbol, name: '', priceText: '–', changeText: '', up: true, stateText: '', extendedText: '', noteText: extra.earnings ?? '', emaText: '', chart: null };
   const ext = extendedQuote(q);
   const notes = [extra.stale && `Not updating since ${clockTime(q.fetchedAt)}`, extra.earnings].filter(Boolean);
   return {
@@ -145,7 +165,14 @@ function tickerDetails(symbol, q, extra = {}) {
       ? `${SESSION_LONG[ext.session]}: ${money(q, ext.price)} ${signed(ext.change, q.decimals)} (${signed(ext.changePercent, 2)}%)`
       : '',
     noteText: notes.join(' · '),
-    chart: { points: q.points, period: q.period, previousClose: q.previousClose, decimals: q.decimals },
+    emaText: extra.emaText ?? '',
+    chart: {
+      points: q.points,
+      period: q.period,
+      previousClose: q.previousClose,
+      decimals: q.decimals,
+      emas: (extra.ema ?? []).map(({ period, ema }) => ({ period, value: ema })),
+    },
   };
 }
 
@@ -157,4 +184,6 @@ function formatMenuLine(symbol, q, extra = {}) {
   return `${symbol}   ${money(q, q.price)}   ${signed(q.change, q.decimals)} (${signed(q.changePercent, 2)}%)   ${q.name}${suffix}`;
 }
 
-module.exports = { tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, duration, clockTime, money, signed };
+module.exports = {
+  tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, emaText, duration, clockTime, money, signed, number,
+};

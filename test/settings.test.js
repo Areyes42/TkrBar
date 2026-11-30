@@ -26,6 +26,14 @@ test('sanitize rejects unknown market status and shortcut values', () => {
   assert.equal(s.batterySaver, true);
 });
 
+test('inactive menu-bar dimming is opt-in and survives settings export/import', () => {
+  assert.equal(store.sanitize({}).dimWhenInactive, false);
+  assert.equal(store.sanitize({ dimWhenInactive: 'true' }).dimWhenInactive, false);
+  const settings = store.sanitize({ dimWhenInactive: true });
+  const imported = store.importJson(store.exportJson(settings), store.defaults());
+  assert.equal(imported.dimWhenInactive, true);
+});
+
 test('settings export and import round-trip, keeping machine-specific settings', () => {
   const mine = store.sanitize({ tickers: ['VOO', '^VIX'], refreshSeconds: 4, shortcut: store.SHORTCUTS[1], stripPosition: { x: 10, y: 20 } });
   const exported = store.exportJson(mine);
@@ -51,4 +59,19 @@ test('importJson sanitizes imported values', () => {
   const s = store.importJson(text, store.defaults());
   assert.deepEqual(s.tickers, ['OK']);
   assert.equal(s.refreshSeconds, store.SECONDS.min);
+});
+
+test('sanitize keeps known EMA indexes, opted-in tickers and well-formed notified crosses', () => {
+  const s = store.sanitize({
+    tickers: ['AAPL'],
+    emaIndexes: ['^NDX', '^GSPC', 'AAPL', '^FAKE'],
+    emaBadges: 'sometimes',
+    tickerOptions: { AAPL: { ema: true } },
+    emaAlerted: { '^GSPC|21|close': '2026-11-16:above', '^GSPC|50|close': '2026-11-16:above', 'AAPL|9|pending': 'yesterday' },
+  });
+  assert.deepEqual(s.emaIndexes, ['^GSPC', '^NDX']);
+  assert.equal(s.emaBadges, 'always');
+  assert.deepEqual(s.tickerOptions, { AAPL: { ema: true } });
+  assert.deepEqual(s.emaAlerted, { '^GSPC|21|close': '2026-11-16:above' });
+  assert.ok(!store.exportJson(s).includes('emaAlerted'));
 });

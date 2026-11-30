@@ -58,7 +58,7 @@
   // sticky: { widths: Map, orders: Map } — in the fixed layout, labels hug the left, values sit in
   // reserved right-aligned slots, and every slot keeps the widest size it has needed (including
   // `alternatives`: content the column will show later), so updates never push things around.
-  function layout(ctx, { columns, oneLineFontSize, bold, fixedLayout }, sticky) {
+  function layout(ctx, { columns, oneLineFontSize, bold, fixedLayout, inactive = false }, sticky) {
     const lineCount = Math.max(1, ...columns.map((c) => c.lines.length));
     const lineHeight = HEIGHT / lineCount;
     const fontSize = lineCount === 1 ? oneLineFontSize : lineHeight * 0.86;
@@ -147,15 +147,15 @@
     });
 
     const width = Math.max(1, Math.ceil(x - (columns.length ? COLUMN_GAP : 0)));
-    return { width, lineCount, lineHeight, font, badgeFont, tabular, columns: laidOut };
+    return { width, lineCount, lineHeight, font, badgeFont, tabular, columns: laidOut, inactive };
   }
 
-  const signature = (l) => JSON.stringify(l.columns.map((c) =>
-    [c.key, c.dim, c.segments.map((s) => [s.id, s.line, s.x, s.text, s.badge, s.color, s.chart?.join()])]));
+  const signature = (l) => JSON.stringify([l.inactive, l.columns.map((c) =>
+    [c.key, c.dim, c.segments.map((s) => [s.id, s.line, s.x, s.text, s.badge, s.strong, s.color, s.chart?.join()])])]);
 
   const sameSegment = (a, b) => {
     if (a.chart || b.chart) return !!(a.chart && b.chart);
-    if (a.badge || b.badge) return a.badge === b.badge && a.color === b.color;
+    if (a.badge || b.badge) return a.badge === b.badge && a.color === b.color && !!a.strong === !!b.strong;
     return a.text === b.text && a.color === b.color;
   };
 
@@ -187,18 +187,19 @@
     ctx.stroke();
   }
 
+  // Strong badges (e.g. an EMA cross today) are filled solid with white text.
   function drawBadge(ctx, l, s, x, y) {
     const h = Math.min(l.lineHeight - 1, 12);
     const top = y + (l.lineHeight - h) / 2;
     ctx.save();
-    ctx.globalAlpha *= 0.28;
+    ctx.globalAlpha *= s.strong ? 0.9 : 0.28;
     ctx.fillStyle = s.color;
     ctx.beginPath();
     ctx.roundRect(x, top, s.width, h, 3);
     ctx.fill();
     ctx.restore();
     ctx.font = l.badgeFont;
-    ctx.fillStyle = s.color;
+    ctx.fillStyle = s.strong ? '#ffffff' : s.color;
     ctx.textBaseline = 'middle';
     ctx.fillText(s.badge, x + 3, top + h / 2 + 0.5);
   }
@@ -396,7 +397,7 @@
     }
 
     // payload: { columns: [{ key, dim, animation, lines, alternatives? }], oneLineFontSize, bold,
-    //            fixedLayout, transition: 'update' | 'cycle' | 'none' }
+    //            fixedLayout, inactive?, transition: 'update' | 'cycle' | 'none' }
     render(payload) {
       // Reserved slot widths start over when settings change (transition 'none').
       if (!payload.fixedLayout) this.sticky = null;
@@ -444,6 +445,7 @@
       if (this.canvas.height !== HEIGHT * SCALE) this.canvas.height = HEIGHT * SCALE;
       this.ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
       this.ctx.clearRect(0, 0, width, HEIGHT);
+      this.ctx.globalAlpha = to.inactive ? DIM_ALPHA : 1;
       if (from) drawFrame(this.ctx, from, to, elapsed, transition);
       else drawFrame(this.ctx, null, to, Infinity, 'none');
       this.onFrame(this.canvas, width);
