@@ -2,6 +2,7 @@ const { app } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeSymbol } = require('./quotes');
+const { productName } = require('../package.json');
 
 const MAX_TICKERS = 50;
 const LINE_COUNT = 3;
@@ -173,27 +174,42 @@ function sanitize(raw = {}) {
     }
   }
   if (Number.isFinite(raw.stripPosition?.x) && Number.isFinite(raw.stripPosition?.y)) {
-    s.stripPosition = { x: raw.stripPosition.x, y: raw.stripPosition.y };
+    const { x, y, width } = raw.stripPosition;
+    s.stripPosition = { x, y, ...(Number.isInteger(width) && width > 0 ? { width } : {}) };
   }
   return s;
 }
 
 const filePath = () => path.join(app.getPath('userData'), 'settings.json');
+// Where settings lived when the app was called Open Stock Ticker.
+const legacyFilePath = () => path.join(app.getPath('appData'), 'Open Stock Ticker', 'settings.json');
 
 function load() {
   try {
-    return sanitize(JSON.parse(fs.readFileSync(filePath(), 'utf8')));
+    const file = fs.existsSync(filePath()) ? filePath() : legacyFilePath();
+    return sanitize(JSON.parse(fs.readFileSync(file, 'utf8')));
   } catch {
     return defaults();
   }
 }
 
+// Writes a temporary file and swaps it in, so a crash or power loss can't leave half-written settings.
 function save(settings) {
-  fs.mkdirSync(path.dirname(filePath()), { recursive: true });
-  fs.writeFileSync(filePath(), JSON.stringify(settings, null, 2));
+  const file = filePath();
+  const json = JSON.stringify(settings, null, 2);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.writeFileSync(`${file}.tmp`, json);
+    fs.renameSync(`${file}.tmp`, file);
+  } catch {
+    // On Windows, antivirus or indexing can briefly block the swap.
+    fs.writeFileSync(file, json);
+  }
 }
 
-const EXPORT_FORMAT = 'open-stock-ticker-settings';
+const EXPORT_FORMAT = 'tkrbar-settings';
+// Exports from when the app was called Open Stock Ticker still import.
+const IMPORT_FORMATS = [EXPORT_FORMAT, 'open-stock-ticker-settings'];
 const MAX_IMPORT_BYTES = 1_000_000;
 
 // Settings as a portable JSON document (without machine-specific window positions or shortcuts).
@@ -212,8 +228,8 @@ function importJson(text, current) {
   } catch {
     throw new Error('The file is not valid JSON.');
   }
-  if (doc?.format !== EXPORT_FORMAT || !doc.settings || typeof doc.settings !== 'object') {
-    throw new Error('The file is not an Open Stock Ticker settings export.');
+  if (!IMPORT_FORMATS.includes(doc?.format) || !doc.settings || typeof doc.settings !== 'object') {
+    throw new Error(`The file is not a settings export from ${productName}.`);
   }
   const local = Object.fromEntries(LOCAL_KEYS.map((key) => [key, current?.[key]]));
   return sanitize({ ...doc.settings, ...local });

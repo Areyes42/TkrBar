@@ -38,7 +38,7 @@ async function getJson(url) {
     headers: { 'User-Agent': 'Mozilla/5.0' },
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   return res.json();
 }
 
@@ -157,7 +157,12 @@ async function fetchBatches(symbols, light) {
     let quotes;
     try {
       quotes = await fetchSparkBatch(batch, light);
-    } catch {
+    } catch (err) {
+      // Offline or rate-limited: a request per symbol would fail too, and prolong the rate limit.
+      if (!err.status || err.status === 429) {
+        batch.forEach((symbol) => { result[symbol] = null; });
+        continue;
+      }
       // Fall back to one request per symbol if the batch endpoint is unavailable.
       const settled = await Promise.allSettled(batch.map(fetchQuote));
       quotes = settled.map((r) => (r.status === 'fulfilled' ? r.value : null));

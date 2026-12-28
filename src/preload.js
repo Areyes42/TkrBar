@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('ticker', {
   pinPopover: (pinned) => ipcRenderer.send('popover:pin', pinned),
   resizePopover: (height) => ipcRenderer.send('popover:resize', height),
   showGearMenu: (x, y) => ipcRenderer.send('popover:gear', x, y),
-  previewAnimation: (style) => ipcRenderer.send('animation:preview', style),
+  previewAnimation: (styles) => ipcRenderer.send('animation:preview', styles),
 
   // Floating ticker bar
   resizeStrip: (width) => ipcRenderer.send('strip:resize', width),
@@ -25,5 +25,5 @@ contextBridge.exposeInMainWorld('ticker', {
 
   // Hidden window that draws the menu bar image
   onRenderTray: (callback) => ipcRenderer.on('tray:render', (_event, payload) => callback(payload)),
-  sendTrayImage: (dataUrl) => ipcRenderer.send('tray:image', dataUrl),
+  sendTrayImage: (frame) => ipcRenderer.send('tray:image', frame),
 });

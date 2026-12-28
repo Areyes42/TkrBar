@@ -1,5 +1,5 @@
 const {
-  app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, screen, powerMonitor, nativeImage, globalShortcut, dialog,
+  app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, screen, powerMonitor, nativeImage, nativeTheme, globalShortcut, dialog,
 } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,15 +11,25 @@ const {
   tickerLines, tickerDetails, formatMenuLine, marketStatusLines, earningsText, emaText, clockTime, money, signed, number,
 } = require('./format');
 const { emaSignals, tradingDate } = require('./ema');
+const { fetchCalendar, rankEarnings } = require('./earnings');
 const {
-  easternClock, usSession, usExtendedSession, nextTradingDate, nextUsSessionChange, fetchCalendar, rankEarnings,
-} = require('./earnings');
+  easternClock, usSession, usExtendedSession, nextTradingDate, nextUsSessionChange,
+} = require('./market-hours');
 const { createTrayIcon } = require('./icon');
+const { productName } = require('../package.json');
 
 const isMac = process.platform === 'darwin';
+// Must match build.appId in package.json: the installer's Start Menu shortcut carries that ID, and
+// Windows drops notifications from apps whose ID has no matching shortcut.
+const APP_ID = 'io.github.tkrbar';
 const STRIP_HEIGHT = 26;
 const STRIP_MARGIN = 8;
+const DEFAULT_STRIP_WIDTH = 300;
+const STRIP_SAVE_MS = 300;
 const POPOVER_WIDTH = 480;
+const POPOVER_MIN_HEIGHT = 200;
+// Space between the popover and the menu bar or taskbar. Windows 11 flyouts float further away.
+const POPOVER_GAP = isMac ? 2 : 12;
 const MENU_BAR_IMAGE_HEIGHT = 44;
 const POPOVER_IDLE_MS = 60_000;
 const PAUSED_POLL_MS = 5 * 60_000;
@@ -49,6 +59,7 @@ let popoverIdleTimer = null;
 let popoverHiddenAt = 0;
 let popoverPinned = false;
 let stripWindow = null;
+let stripSaveTimer = null;
 let refreshTimer = null;
 let refreshing = false;
 let refreshQueued = false;
@@ -84,6 +95,7 @@ const activeMenus = new Set();
 
 // The menu bar image and popover are tiny 2D drawings; skipping the GPU process saves memory and wakeups.
 app.disableHardwareAcceleration();
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? APP_ID : process.execPath);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -171,8 +183,12 @@ async function refresh(force = false) {
   refreshing = true;
   try {
     await fetchAndRender(force === true);
+  } catch (err) {
+    console.error('Refresh failed:', err);
   } finally {
     refreshing = false;
+    // Always keep the cycle going, or one unexpected error would freeze the ticker.
+    scheduleNextRefresh();
   }
   if (refreshQueued) {
     refreshQueued = false;
@@ -220,7 +236,6 @@ async function fetchAndRender(force) {
   checkEmaAlerts();
   render('update');
   syncTimers();
-  scheduleNextRefresh();
   refreshEmaHistory();
 }
 
@@ -490,7 +505,11 @@ function quoteItems() {
 // Chart data doesn't affect size, so drop it from content that's only measured.
 const measureOnly = (lines) => lines.map((segs) => segs.map((s) => (s.chart ? { id: s.id, chart: [] } : s)));
 
-const stripItems = (items) => items.map(({ symbol, name, lines, dim }) => ({ symbol, name, lines, dim }));
+const stripContent = (items) => ({
+  items: items.map(({ symbol, name, lines, dim }) => ({ symbol, name, lines, dim })),
+  fontSize: settings.oneLineFontSize,
+  bold: settings.bold,
+});
 
 // Tickers whose "Show" setting allows them in the current US session.
 function sessionTickers() {
@@ -619,9 +638,9 @@ function render(transition = 'update') {
     const since = Math.min(...stale.map((s) => quotes[s].fetchedAt));
     lines.unshift(`⚠ Quotes not updating since ${clockTime(since)}`);
   }
-  tray.setToolTip((lines.join('\n') || 'Open Stock Ticker').slice(0, 127));
+  tray.setToolTip((lines.join('\n') || productName).slice(0, 127));
 
-  if (stripWindow && !stripWindow.isDestroyed()) stripWindow.webContents.send('quotes', stripItems(shown));
+  if (stripWindow && !stripWindow.isDestroyed()) stripWindow.webContents.send('quotes', stripContent(shown));
   if (popover?.isVisible()) popover.webContents.send('quotes', quoteItems());
 }
 
@@ -708,10 +727,13 @@ function createTrayRenderer() {
 const openQuotePage = (symbol) =>
   shell.openExternal(`https://finance.yahoo.com/quote/${encodeURIComponent(symbol)}`);
 
+// Menus treat "&" as a keyboard-mnemonic marker, so "S&P 500" would show as "SP 500".
+const menuText = (text) => text.replaceAll('&', '&&');
+
 // Right-click menu on the tray icon (and the floating bar).
 function buildMenu() {
   const tickerItems = settings.tickers.map((symbol) => ({
-    label: formatMenuLine(symbol, quotes[symbol], tickerExtra(symbol)),
+    label: menuText(formatMenuLine(symbol, quotes[symbol], tickerExtra(symbol))),
     click: () => openQuotePage(symbol),
   }));
   const stale = settings.tickers.filter(isStale);
@@ -720,7 +742,7 @@ function buildMenu() {
     : [];
   const reporters = earningsSymbols();
   const reporterTitle = usExtendedSession() === 'post' ? 'Reporting After the Close Today' : 'Reporting Before the Open Today';
-  const reporterItems = reporters.map((symbol) => ({ label: formatMenuLine(symbol, quotes[symbol]), click: () => openQuotePage(symbol) }));
+  const reporterItems = reporters.map((symbol) => ({ label: menuText(formatMenuLine(symbol, quotes[symbol])), click: () => openQuotePage(symbol) }));
   // Long lists go in a submenu so the menu stays a manageable height.
   const earningsItems = !reporters.length ? [] : reporters.length > 10
     ? [{ type: 'separator' }, { label: `${reporterTitle} (${reporters.length})`, submenu: reporterItems }]
@@ -764,6 +786,9 @@ const shortcutLabel = (accelerator) => (isMac
   ? accelerator.split('+').map((k) => SHORTCUT_SYMBOLS[k] ?? k).join('')
   : accelerator.replace('Control', 'Ctrl'));
 
+// The portable Windows build runs from a temporary folder, so launch the .exe the user opened instead.
+const loginItem = process.env.PORTABLE_EXECUTABLE_FILE ? { path: process.env.PORTABLE_EXECUTABLE_FILE } : {};
+
 // Menu behind the gear icon in the popover.
 function buildGearMenu() {
   return trackMenuFocus(Menu.buildFromTemplate([
@@ -772,12 +797,14 @@ function buildGearMenu() {
     {
       label: 'Launch at Login',
       type: 'checkbox',
-      checked: app.getLoginItemSettings().openAtLogin,
-      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
+      // From source this would register the bare Electron binary.
+      enabled: app.isPackaged,
+      checked: app.getLoginItemSettings(loginItem).openAtLogin,
+      click: (item) => app.setLoginItemSettings({ ...loginItem, openAtLogin: item.checked }),
     },
     checkbox('Show Floating Ticker Bar', 'showStrip'),
     { type: 'separator' },
-    { label: 'Motion & Timing…', click: () => popover?.webContents.send('popover:show-options') },
+    { label: isMac ? 'Motion && Timing…' : 'Timing…', click: () => popover?.webContents.send('popover:show-options') },
     checkbox('Pause Updates When Market Is Closed', 'pauseWhenClosed'),
     checkbox('Dim Tickers When Market Is Closed', 'dimWhenClosed'),
     ...(isMac ? [checkbox('Dim Menu Bar When App Is Inactive', 'dimWhenInactive')] : []),
@@ -789,7 +816,7 @@ function buildGearMenu() {
       submenu: [
         { label: 'Watch Indexes', enabled: false },
         ...Object.entries(store.EMA_INDEXES).map(([symbol, name]) => ({
-          label: `${name} (${symbol})`,
+          label: menuText(`${name} (${symbol})`),
           type: 'checkbox',
           checked: settings.emaIndexes.includes(symbol),
           click: (item) => updateSettings({
@@ -800,7 +827,7 @@ function buildGearMenu() {
         { type: 'separator' },
         checkbox('Notify on Crosses', 'emaNotify'),
         {
-          label: 'Menu Bar Badges',
+          label: isMac ? 'Menu Bar Badges' : 'Ticker Bar Badges',
           submenu: [
             radio('Off', 'emaBadges', 'off'),
             radio('Only on the Day of a Cross', 'emaBadges', 'crosses'),
@@ -860,7 +887,7 @@ async function withDialog(fn) {
 async function exportSettings() {
   const { canceled, filePath } = await dialog.showSaveDialog({
     title: 'Export Settings',
-    defaultPath: path.join(app.getPath('documents'), 'open-stock-ticker-settings.json'),
+    defaultPath: path.join(app.getPath('documents'), 'tkrbar-settings.json'),
     filters: [{ name: 'JSON', extensions: ['json'] }],
   });
   if (canceled || !filePath) return;
@@ -926,14 +953,20 @@ function defaultStripPosition(width) {
 }
 
 function createStripWindow() {
-  const width = 300;
+  // The bar resizes to its content from the right edge, so restore that edge rather than the left one.
   const saved = settings.stripPosition;
-  const pos = saved && isOnScreen(saved) ? saved : defaultStripPosition(width);
+  const savedWidth = saved?.width ?? DEFAULT_STRIP_WIDTH;
+  const restore = saved && isOnScreen({ x: saved.x + savedWidth - 1, y: saved.y });
+  const width = restore ? savedWidth : DEFAULT_STRIP_WIDTH;
+  const { x, y } = restore ? saved : defaultStripPosition(width);
 
   stripWindow = new BrowserWindow({
-    ...pos,
+    x,
+    y,
     width,
     height: STRIP_HEIGHT,
+    // Tool windows stay out of Alt+Tab and Task View.
+    ...(isMac ? {} : { type: 'toolbar' }),
     frame: false,
     resizable: false,
     minimizable: false,
@@ -951,9 +984,11 @@ function createStripWindow() {
   stripWindow.loadFile(path.join(__dirname, 'renderer', 'strip.html'));
   stripWindow.once('ready-to-show', () => stripWindow.showInactive());
   stripWindow.on('moved', () => {
-    const [x, y] = stripWindow.getPosition();
-    settings.stripPosition = { x, y };
-    store.save(settings);
+    const bounds = stripWindow.getBounds();
+    settings.stripPosition = { x: bounds.x, y: bounds.y, width: bounds.width };
+    // macOS fires this continuously during a drag.
+    clearTimeout(stripSaveTimer);
+    stripSaveTimer = setTimeout(() => store.save(settings), STRIP_SAVE_MS);
   });
   // Windows shows the system menu when right-clicking a drag region; show ours instead.
   stripWindow.on('system-context-menu', (event) => {
@@ -1007,12 +1042,17 @@ function updateSettings(patch) {
 }
 
 function createPopover() {
+  // Transparent windows turn black on some Windows PCs (electron/electron#40515), so there the popover
+  // is an opaque window that Windows 11 rounds and shadows itself; only macOS draws its own shape.
+  const surface = isMac
+    ? { transparent: true }
+    : { backgroundColor: nativeTheme.shouldUseDarkColors ? '#2c2c2e' : '#ececec' };
   popover = new BrowserWindow({
+    ...surface,
     width: POPOVER_WIDTH,
     height: 700,
     show: false,
     frame: false,
-    transparent: true,
     resizable: false,
     movable: false,
     minimizable: false,
@@ -1020,7 +1060,6 @@ function createPopover() {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    hasShadow: isMac,
     webPreferences: webPreferences(),
   });
   lockDown(popover);
@@ -1045,6 +1084,8 @@ const POPOVER_KEYS = [
 
 function getPopoverState() {
   return {
+    isMac,
+    maxHeight: popoverMaxHeight(),
     emaIndexes: settings.emaIndexes,
     settings: Object.fromEntries(POPOVER_KEYS.map((key) => [key, settings[key]])),
     animations: store.ANIMATIONS,
@@ -1062,15 +1103,24 @@ function getPopoverState() {
   };
 }
 
+function trayPlacement() {
+  const bounds = tray.getBounds();
+  const center = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
+  return { bounds, center, workArea: screen.getDisplayNearestPoint(center).workArea };
+}
+
+// Taller content scrolls, e.g. on a 1080p laptop at 150% scaling.
+const popoverMaxHeight = () => trayPlacement().workArea.height - 2 * POPOVER_GAP;
+
 function positionPopover() {
-  const t = tray.getBounds();
+  const { bounds: t, center, workArea: a } = trayPlacement();
   const [width, height] = popover.getSize();
-  const center = { x: Math.round(t.x + t.width / 2), y: Math.round(t.y + t.height / 2) };
-  const { workArea: a } = screen.getDisplayNearestPoint(center);
   // Menu bar at the top (macOS) opens below the icon; a bottom taskbar (Windows) opens above it.
   const below = center.y < a.y + a.height / 2;
   const x = Math.round(Math.min(Math.max(center.x - width / 2, a.x + 4), a.x + a.width - width - 4));
-  const y = Math.round(below ? Math.max(t.y + t.height, a.y) + 2 : Math.min(t.y, a.y + a.height) - height - 2);
+  const y = Math.round(below
+    ? Math.max(t.y + t.height, a.y) + POPOVER_GAP
+    : Math.max(a.y, Math.min(t.y, a.y + a.height) - height - POPOVER_GAP));
   popover.setPosition(x, y);
   popover.webContents.send('popover:placement', { side: below ? 'top' : 'bottom', arrowX: center.x - x });
 }
@@ -1114,7 +1164,7 @@ function togglePopover() {
 function registerIpc() {
   const fromPopover = (event) => event.sender === popover?.webContents;
 
-  ipcMain.handle('quotes:get', () => stripItems(displayItems()));
+  ipcMain.handle('quotes:get', () => stripContent(displayItems()));
 
   ipcMain.handle('ticker:details', (event, input) => {
     const symbol = normalizeSymbol(input);
@@ -1173,7 +1223,7 @@ function registerIpc() {
 
   ipcMain.on('popover:resize', (event, height) => {
     if (!fromPopover(event)) return;
-    const h = Math.min(Math.max(Math.ceil(Number(height)) || 0, 200), 1200);
+    const h = Math.min(Math.max(Math.ceil(Number(height)) || 0, POPOVER_MIN_HEIGHT), popoverMaxHeight());
     popover.setSize(POPOVER_WIDTH, h);
     if (popover.isVisible()) positionPopover();
     if (isMac) popover.invalidateShadow();
@@ -1198,6 +1248,7 @@ function registerIpc() {
     if (!stripWindow || event.sender !== stripWindow.webContents) return;
     const w = Math.min(Math.max(Math.ceil(Number(width)) || 0, 60), 4000);
     const b = stripWindow.getBounds();
+    if (b.width === w) return;
     // Keep the right edge fixed so the bar grows leftward from its corner.
     stripWindow.setBounds({ x: b.x + b.width - w, y: b.y, width: w, height: STRIP_HEIGHT });
   });

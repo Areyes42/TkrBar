@@ -18,7 +18,9 @@ function sparkline({ chart, base, color }) {
   return svg;
 }
 
-function render(items) {
+function render({ items, fontSize, bold }) {
+  strip.style.fontSize = `${fontSize}px`;
+  strip.style.fontWeight = bold ? 700 : 400;
   const entries = items.length
     ? items.map((item) => {
       const ticker = document.createElement('span');

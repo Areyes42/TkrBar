@@ -255,7 +255,7 @@ function renderSuggestions() {
   list.hidden = false;
   const panel = $('#popover').getBoundingClientRect();
   const input = fields[0].input.getBoundingClientRect();
-  list.style.top = `${input.bottom - panel.top + 4}px`;
+  list.style.top = `${input.bottom - panel.top + $('#popover').scrollTop + 4}px`;
   list.style.left = `${Math.max(8, Math.min(input.left - panel.left, panel.width - list.offsetWidth - 8))}px`;
   highlightSuggestion();
 }
@@ -387,7 +387,7 @@ function openPicker(key, swatch) {
   const s = swatch.getBoundingClientRect();
   const left = Math.min(s.left - panel.left, panel.width - picker.offsetWidth - 8);
   picker.style.left = `${Math.max(8, left)}px`;
-  picker.style.top = `${s.top - panel.top - picker.offsetHeight - 6}px`;
+  picker.style.top = `${s.top - panel.top + $('#popover').scrollTop - picker.offsetHeight - 6}px`;
 }
 
 function closePicker() {
@@ -827,7 +827,8 @@ const PREVIEW_STEPS = [
 
 function restartPreview() {
   stopPreview();
-  if (document.hidden) return;
+  // Animations only run in the macOS menu bar.
+  if (document.hidden || !state.isMac) return;
   const height = window.TickerCanvas.HEIGHT;
   const showEarnings = draft.earningsMovers;
   const steps = PREVIEW_STEPS.filter((step) => showEarnings || !step[4]);
@@ -946,6 +947,9 @@ window.ticker.onPlacement(({ side, arrowX }) => {
 
 window.ticker.onOpen((newState) => {
   state = newState;
+  document.documentElement.classList.toggle('windows', !state.isMac);
+  // Leaves room for the arrow above or below the card on macOS.
+  $('#popover').style.setProperty('--max-height', `${state.maxHeight - (state.isMac ? 10 : 0)}px`);
   draft = structuredClone(state.settings);
   names = { ...state.names };
   selected = null;
@@ -970,9 +974,11 @@ window.ticker.onOpen((newState) => {
 
 window.ticker.onQuotes((items) => {
   if (!draft) return;
-  for (const item of items) if (item.name) names[item.symbol] = item.name;
+  const renamed = items.filter((item) => item.name && names[item.symbol] !== item.name);
+  for (const item of renamed) names[item.symbol] = item.name;
   if (sheetSymbol) refreshSheet();
-  else renderFields();
+  // Rebuilding the tokens mid-drag would cancel the drag.
+  else if (renamed.length && !drag) renderFields();
 });
 
 fields.forEach(setupField);

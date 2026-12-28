@@ -69,7 +69,25 @@ body.side-bottom .arrow {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 10px 14px 14px;
+  box-sizing: border-box;
+  /* Content taller than the screen scrolls. */
+  max-height: var(--max-height);
+  overflow: hidden auto;
 }
+
+/* On Windows the window itself is the card: opaque, and rounded and shadowed by the system. */
+.windows body {
+  padding: 0;
+  background: var(--bg);
+}
+
+.windows .popover {
+  border: 0;
+  border-radius: 0;
+}
+
+.windows .arrow,
+.windows .mac-only { display: none; }
 
 header {
   display: flex;
@@ -200,7 +218,7 @@ h1 {
   white-space: nowrap;
 }
 
-.sheet-title span { color: var(--muted); }
+#sheet-name { color: var(--muted); }
 
 .back,
 .link {

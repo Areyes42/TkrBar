@@ -14,6 +14,7 @@ const source = fs.readFileSync(mainPath, 'utf8');
 function harness(enabled = true) {
   const events = {};
   const frames = [];
+  const timers = [];
   let focusedWindow = null;
   const context = vm.createContext({
     require: (name) => name === 'electron' ? {
@@ -30,8 +31,10 @@ function harness(enabled = true) {
         buildFromTemplate: (items) => Object.assign(new EventEmitter(), { items }),
       },
     } : mainRequire(name),
-    process: { platform: 'darwin' },
-    console,
+    process: { platform: 'darwin', env: {} },
+    console: { error() {} },
+    setTimeout: (_callback, delay) => { timers.push(delay); },
+    clearTimeout() {},
     Buffer,
     Uint8Array,
     __dirname: path.dirname(mainPath),
@@ -41,7 +44,7 @@ function harness(enabled = true) {
   vm.runInContext(source, context);
   vm.runInContext('settings = testSettings; trayRenderer = testRenderer; trayRendererReady = true;', context);
   return {
-    events, frames,
+    events, frames, timers,
     focus: (value) => { focusedWindow = value; },
     run: (code) => vm.runInContext(code, context),
   };
@@ -82,4 +85,20 @@ test('disabled setting preserves full opacity and avoids focus-driven redraws', 
   assert.equal(h.frames.length, 0);
   h.run('renderTrayImage(displayItems(), "update")');
   assert.equal(h.frames.at(-1).inactive, false);
+});
+
+test('menu labels escape "&" so names like S&P 500 are not read as keyboard mnemonics', () => {
+  const h = harness();
+  h.run(`settings.tickers = ['^GSPC']; quotes['^GSPC'] = {
+    name: 'S&P 500', price: 1, change: 0, changePercent: 0, decimals: 2, points: [], period: null, marketTime: 0, fetchedAt: 0,
+  };`);
+  assert.match(h.run('buildMenu()').items[0].label, /S&&P 500$/);
+  const ema = h.run('buildGearMenu()').items.find((item) => item.label === '9/21-Day EMA Crosses');
+  assert.ok(ema.submenu.some((item) => item.label === 'S&&P 500 (^GSPC)'));
+});
+
+test('an unexpected error during a refresh still schedules the next one', async () => {
+  const h = harness();
+  await h.run('fetchAndRender = async () => { throw new Error("boom"); }; refresh();');
+  assert.deepEqual(h.timers, [h.run('settings.refreshSeconds') * 1000]);
 });

@@ -1,6 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeSymbol, marketState, extendedQuote, parseResult, needsBars, mergeLight } = require('../src/quotes');
+
+// Stands in for Electron's network stack; each test that fetches sets its own `respond`.
+let respond;
+const net = { fetch: async (url) => respond(new URL(url)) };
+require.cache[require.resolve('electron')] = { exports: { net } };
+const {
+  normalizeSymbol, marketState, extendedQuote, parseResult, needsBars, mergeLight, fetchQuotes,
+} = require('../src/quotes');
 
 // A US stock's trading periods on Mon 2026-11-16 (Eastern Standard Time), in unix seconds.
 const PRE = 1794819600;
@@ -90,4 +97,21 @@ test('mergeLight drops old bars on a new trading day so they get refetched', () 
   const merged = mergeLight(quote(), quote({ period: tomorrow, marketTime: OPEN + day, barsAt: 0 }));
   assert.deepEqual(merged.points, []);
   assert.equal(merged.barsAt, 0);
+});
+
+test('fetchQuotes falls back to one request per symbol only when the batch endpoint is broken', async () => {
+  const chart = { chart: { result: [{ meta: { regularMarketPrice: 10, previousClose: 9 } }] } };
+  const requestsWhenBatch = async (batchFailure) => {
+    const paths = [];
+    respond = ({ pathname }) => {
+      paths.push(pathname);
+      return pathname.endsWith('/spark') ? batchFailure() : { ok: true, json: async () => chart };
+    };
+    const result = await fetchQuotes(['AAPL', 'MSFT']);
+    return { requests: paths.length, prices: Object.values(result).map((q) => q?.price ?? null) };
+  };
+
+  assert.deepEqual(await requestsWhenBatch(() => ({ ok: false, status: 404 })), { requests: 3, prices: [10, 10] });
+  assert.deepEqual(await requestsWhenBatch(() => ({ ok: false, status: 429 })), { requests: 1, prices: [null, null] });
+  assert.deepEqual(await requestsWhenBatch(() => { throw new Error('net::ERR_INTERNET_DISCONNECTED'); }), { requests: 1, prices: [null, null] });
 });

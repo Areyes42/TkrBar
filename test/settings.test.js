@@ -1,6 +1,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'tkrbar-test-'));
+test.after(() => fs.rmSync(appData, { recursive: true, force: true }));
+const app = { getPath: (name) => (name === 'appData' ? appData : path.join(appData, 'TkrBar')) };
+require.cache[require.resolve('electron')] = { exports: { app } };
 const store = require('../src/settings');
+
+test('load carries over Open Stock Ticker settings until TkrBar has saved its own', () => {
+  assert.deepEqual(store.load(), store.defaults());
+  fs.mkdirSync(path.join(appData, 'Open Stock Ticker'));
+  fs.writeFileSync(path.join(appData, 'Open Stock Ticker', 'settings.json'), '{"tickers":["VOO"]}');
+  assert.deepEqual(store.load().tickers, ['VOO']);
+  store.save({ ...store.load(), tickers: ['NVDA'] });
+  assert.deepEqual(store.load().tickers, ['NVDA']);
+});
 
 test('sanitize keeps valid values and drops or clamps invalid ones', () => {
   const s = store.sanitize({
@@ -48,9 +65,14 @@ test('settings export and import round-trip, keeping machine-specific settings',
   assert.deepEqual(imported.stripPosition, { x: 1, y: 2 });
 });
 
+test('sanitize keeps the floating bar width, which restores its right edge', () => {
+  assert.deepEqual(store.sanitize({ stripPosition: { x: 5, y: 6, width: 420 } }).stripPosition, { x: 5, y: 6, width: 420 });
+  assert.deepEqual(store.sanitize({ stripPosition: { x: 5, y: 6, width: 'wide' } }).stripPosition, { x: 5, y: 6 });
+});
+
 test('importJson rejects files that are not settings exports', () => {
   assert.throws(() => store.importJson('{not json', {}), /not valid JSON/);
-  assert.throws(() => store.importJson('{"tickers":["AAPL"]}', {}), /not an Open Stock Ticker settings export/);
+  assert.throws(() => store.importJson('{"tickers":["AAPL"]}', {}), /not a settings export/);
   assert.throws(() => store.importJson('x'.repeat(1_000_001), {}), /too large/);
 });
 

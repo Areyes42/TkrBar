@@ -1,15 +1,16 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <title>TkrBar Settings</title>
   <link rel="stylesheet" href="popover.css">
 </head>
 <body class="side-top">
   <div class="arrow" id="arrow"></div>
   <main class="popover" id="popover">
     <header>
-      <h1>Stock Ticker</h1>
+      <h1>TkrBar</h1>
       <button type="button" class="gear" id="gear" title="Options">⚙&#xFE0E;</button>
     </header>
 
@@ -47,7 +48,7 @@
     <footer>
       <div class="inline">
         <label class="inline">Bold Font: <input type="checkbox" id="bold"></label>
-        <button type="button" class="link" id="open-options">Motion &amp; Timing…</button>
+        <button type="button" class="link" id="open-options"><span class="mac-only">Motion &amp; </span>Timing…</button>
       </div>
       <div class="buttons">
         <button type="button" id="cancel">Cancel</button>
@@ -59,18 +60,18 @@
     <section class="sheet" id="options" hidden>
       <div class="sheet-header">
         <button type="button" class="back" id="options-back">‹ Back</button>
-        <div class="sheet-title"><strong>Motion &amp; Timing</strong></div>
+        <div class="sheet-title"><strong><span class="mac-only">Motion &amp; </span>Timing</strong></div>
       </div>
 
       <div class="form">
-        <span class="label">Layout:</span>
-        <div>
+        <span class="label mac-only">Layout:</span>
+        <div class="mac-only">
           <label class="inline"><input type="checkbox" id="fixed-layout"> Keep positions steady</label>
           <p class="hint">Uses fixed-width digits and reserves space for each value, badge and rotating slot, so updates don't push anything sideways. The menu bar item can grow but won't shrink until you change settings.</p>
         </div>
 
-        <span class="label">Animate:</span>
-        <div class="alerts">
+        <span class="label mac-only">Animate:</span>
+        <div class="alerts mac-only">
           <div class="alert-row top"><span class="row-label">Tickers</span><div class="chips" id="animation"></div></div>
           <div class="alert-row top"><span class="row-label">Earnings slot</span><div class="chips" id="earnings-animation"></div></div>
           <p class="hint" id="animation-hint"></p>
@@ -136,7 +137,7 @@
         <span class="label">Label:</span>
         <div>
           <input class="text" id="sheet-label" spellcheck="false" autocomplete="off">
-          <p class="hint">Shown instead of the symbol in the menu bar. Leave empty to use the symbol.</p>
+          <p class="hint">Shown instead of the symbol in the ticker. Leave empty to use the symbol.</p>
         </div>
 
         <span class="label">Show:</span>
