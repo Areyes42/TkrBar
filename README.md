@@ -24,7 +24,6 @@ No account, no API key, no tracking. Quotes come straight from public web endpoi
   &nbsp;
   <img src="docs/images/ticker-details.png" width="380" alt="Ticker details: intraday chart, label, EMA crosses and alerts">
 </p>
-<p align="center"><sub>Screenshots use sample data.</sub></p>
 
 ## Features
 
